@@ -8881,11 +8881,11 @@ export default function App() {
                 </h1>
                 <div className="flex gap-2 items-center">
                    <a 
-                     href={YOUTUBE_CHANNEL_URL} 
+                     href="https://youtu.be/zX0CJzl15gw?si=DZTS7IEXmx-z3FbC" 
                      target="_blank" 
                      rel="noopener noreferrer" 
                      className="w-9 h-9 bg-red-50 hover:bg-red-100 rounded-full flex items-center justify-center text-red-600 border-2 border-red-100 active:scale-90 transition-all cursor-pointer" 
-                     title="ইউটিউব চ্যানেল (টিউটোরিয়াল ও নিয়মাবলী)"
+                     title="ইউটিউব ভিডিও গাইড ও নিয়মাবলী"
                    >
                      <Youtube size={16} />
                    </a>
