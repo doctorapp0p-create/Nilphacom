@@ -5252,6 +5252,13 @@ export default function App() {
             }, { merge: true }).catch(e => console.warn(`Updating eb-saiful-ent in DB:`, e));
           }
 
+          // Sync eb-asmaul-islam in DB
+          const asmaulDoc = docRes.docs.find(docD => docD.id === 'eb-asmaul-islam');
+          const freshAsmaul = DOCTORS.find(d => d.id === 'eb-asmaul-islam');
+          if (freshAsmaul && (!asmaulDoc || asmaulDoc.data()?.name !== freshAsmaul.name || asmaulDoc.data()?.schedule !== freshAsmaul.schedule || asmaulDoc.data()?.degree !== freshAsmaul.degree || asmaulDoc.data()?.specialty !== freshAsmaul.specialty)) {
+            setDoc(doc(db, 'doctors', 'eb-asmaul-islam'), freshAsmaul, { merge: true }).catch(e => console.warn(`Syncing eb-asmaul-islam in DB:`, e));
+          }
+
           // Sync New Life Care (c-newlife) updated doctors in DB
           const newlifeDoctorIds = [
             'dr-iffat-aziz-sumi',
@@ -5757,7 +5764,7 @@ export default function App() {
         'eb-roni-ortho', 'eb-murad-med', 'eb-mostafa-med', 'eb-saiful-card', 'eb-sabur-nephro',
         'eb-firoz-ent', 'eb-nasera-gyn', 'eb-munira', 'eb-narayan-neuro',
         'eb-resaul-med', 'eb-mahabub-med', 'eb-kaushik-ped', 'eb-sohel-ortho', 'eb-saiful-ent',
-        'eb-mezbah-uro', 'eb-tanvir-psych', 'eb-sohrab-surg', 'eb-pavel-surg',
+        'eb-mezbah-uro', 'eb-tanvir-psych', 'eb-sohrab-surg', 'eb-pavel-surg', 'eb-asmaul-islam',
         'pacific-ali', 'pacific-altaf', 'pacific-hafiz', 'pacific-sabuj', 'pacific-shahjada', 'pacific-alamin', 'pacific-robiul', 'pacific-sarwar', 'pacific-kayes',
         'j-rikkon', 'j-shaheen-gyn', 'j-al-amin',
         'gs-obayda', 'gs-fahim', 'gs-nuruzzaman', 'gs-asad-card',
@@ -7988,7 +7995,7 @@ export default function App() {
       // Specific check for Pulmonology doctors who have degree in chest diseases
       if (targetId === 'pulmonology') {
         const deg = (d.degree || '').toLowerCase();
-        return deg.includes('বক্ষব্যাধি বিশেষজ্ঞ') || deg.includes('pulmonolog') || deg.includes('md (chest');
+        return deg.includes('বক্ষব্যাধি') || deg.includes('pulmonolog') || deg.includes('md (chest');
       }
 
       // Check for Endocrinology / Diabetes / Hormone specialists who also cover internal medicine
@@ -8000,6 +8007,16 @@ export default function App() {
       if (targetId === 'medicine') {
         const deg = (d.degree || '').toLowerCase();
         if (deg.includes('মেডিসিন') || deg.includes('medicine')) return true;
+      }
+
+      if (targetId === 'cardiology') {
+        const deg = (d.degree || '').toLowerCase();
+        if (deg.includes('ডি-কার্ড') || deg.includes('কার্ডিওলজি') || deg.includes('cardiology')) return true;
+      }
+
+      if (targetId === 'rheumatology') {
+        const deg = (d.degree || '').toLowerCase();
+        if (deg.includes('বাত') || deg.includes('rheumat')) return true;
       }
 
       // Check for Hematology
@@ -8023,9 +8040,13 @@ export default function App() {
         if (deg.includes('গ্যাস্ট্রো') || deg.includes('gastro') || deg.includes('লিভার') || spec.includes('gastro') || spec.includes('গ্যাস্ট্রো')) return true;
       }
 
-      // Neurology general: if someone searches or selects "নিউরোলজি" or "neurology", match neuromedicine, neurosurgery, and pediatric neurology
-      if (targetId === 'neuromedicine' && (selectedSpecialty.toLowerCase().includes('নিউরোলজি') || selectedSpecialty.toLowerCase().includes('neurology'))) {
-        return docSpecId === 'neuromedicine' || docSpecId === 'neurosurgery' || (d.specialty || '').toLowerCase().includes('neurology') || (d.degree || '').toLowerCase().includes('নিউরো');
+      // Neurology general: match neuromedicine, neurosurgery, and neuro keywords in degree/specialty
+      if (targetId === 'neuromedicine') {
+        const deg = (d.degree || '').toLowerCase();
+        if (selectedSpecialty.toLowerCase().includes('নিউরোলজি') || selectedSpecialty.toLowerCase().includes('neurology')) {
+          return docSpecId === 'neuromedicine' || docSpecId === 'neurosurgery' || (d.specialty || '').toLowerCase().includes('neurology') || deg.includes('নিউরো');
+        }
+        if (deg.includes('নিউরো') && !deg.includes('নিউরোসার্জারি')) return true;
       }
 
       // Pediatrics: also match pediatric neurology

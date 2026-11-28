@@ -327,7 +327,8 @@ export const CLINICS: Clinic[] = [
       "eb-mezbah-uro",
       "eb-tanvir-psych",
       "eb-sohrab-surg",
-      "eb-pavel-surg"
+      "eb-pavel-surg",
+      "eb-asmaul-islam"
     ],
     "image": "https://images.unsplash.com/photo-1519494026892-80bbd2d6fd0d?auto=format&fit=crop&q=80&w=800"
   },
@@ -1474,6 +1475,23 @@ export const DOCTORS: Doctor[] = [
     "availableToday": true,
     "rating": 4.8,
     "image": "https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&q=80&w=300",
+    "consultationFee": 700
+  },
+  {
+    "id": "eb-asmaul-islam",
+    "name": "ডা. মোঃ আসমাউল ইসলাম",
+    "degree": "এমবিবিএস, বিসিএস (স্বাস্থ্য), এমসিপিএস (মেডিসিন – এফপি), সিসিডি (ডায়াবেটিস), ডি-কার্ড (কার্ডিওলজি), বাংলাদেশ মেডিকেল বিশ্ববিদ্যালয় (পিজি হাসপাতাল), ঢাকা | বক্ষব্যাধি (চেস্ট), নিউরো ও বাত রোগ বিশেষজ্ঞ",
+    "specialty": "Pulmonology",
+    "districts": [
+      "Nilphamari"
+    ],
+    "clinics": [
+      "c-ebadot"
+    ],
+    "schedule": "শনিবার থেকে বুধবার বিকেল ৩:৩০টা থেকে রাত ৯:৩০টা পর্যন্ত",
+    "availableToday": true,
+    "rating": 4.9,
+    "image": "https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?auto=format&fit=crop&q=80&w=300",
     "consultationFee": 700
   },
   {
