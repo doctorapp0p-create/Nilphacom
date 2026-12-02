@@ -144,6 +144,9 @@ export const buildOrderWhatsAppMessage = (
   if (order.hospital_name) {
     lines.push(`• ল্যাব / হাসপাতাল: ${order.hospital_name}`);
   }
+  if (order.pharmacy_store_name || order.commission_shop_name) {
+    lines.push(`• 🏪 ফার্মেসি / দোকান: ${order.pharmacy_store_name || order.commission_shop_name}${order.pharmacy_store_phone ? ` (${order.pharmacy_store_phone})` : ''}`);
+  }
   lines.push('');
 
   lines.push('📦 *রোগীর জন্য কী কী অর্ডার করা হয়েছে:*');

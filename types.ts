@@ -125,6 +125,14 @@ export interface Order {
   status: 'pending' | 'verified' | 'processing' | 'completed' | 'cancelled';
   pharmacy_store_id?: string;
   pharmacy_store_name?: string;
+  pharmacy_store_phone?: string;
+  commission_shop_id?: string;
+  commission_shop_name?: string;
+  commission_shop_owner_id?: string;
+  commission_shop_code?: string;
+  commission_rate?: number;
+  commission_amount?: number;
+  commission_source?: 'shop_storefront' | 'coupon_code' | 'referral_code' | 'registered_location';
   delivery_address?: string;
   referred_by_code?: string;
   staff_id?: string;
@@ -343,15 +351,54 @@ export interface Withdrawal {
   created_at: string;
 }
 
+export interface PharmacyProductItem {
+  id: string;
+  name: string;
+  bnName?: string;
+  generic: string;
+  price: number;
+  originalPrice?: number;
+  unit: string;
+  company?: string;
+  category: 'medicine' | 'equipment';
+  type?: string;
+  description?: string;
+  image?: string;
+  inStock: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface PharmacyStore {
   id: string;
   owner_id: string;
+  owner_name?: string;
   shop_name: string;
+  tagline?: string;
+  theme_color?: 'blue' | 'emerald' | 'indigo' | 'rose' | 'amber' | 'teal';
+  banner_note?: string;
+  opening_hours?: string;
   phone: string;
+  whatsapp_number?: string;
+  bkash_number?: string;
+  nagad_number?: string;
+  cod_enabled?: boolean;
+  delivery_fee?: number;
   district: string;
+  upazila?: string;
+  union?: string;
+  village?: string;
   address: string;
+  latitude?: number;
+  longitude?: number;
+  map_url?: string;
+  coupon_code?: string;
+  coupon_discount_percent?: number;
+  commission_rate?: number;
+  medicines?: PharmacyProductItem[];
   status: 'pending' | 'approved';
   created_at: string;
+  updated_at?: string;
 }
 
 export interface DonationCause {

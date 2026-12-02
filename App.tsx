@@ -7,7 +7,7 @@ import { DOCTORS, CLINICS, MEDICINES, EMERGENCY_SERVICES, DISTRICTS, LAB_TESTS, 
 import { slugify, toVirtualEmail, normalizePhoneNumber, normalizeDigits, getLoginCandidateEmails } from './utils';
 import { ALL_DISTRICTS_DATA } from './src/data/addressData';
 import { gemini } from './services/geminiService';
-import { auth, db, storage, ensureFirebaseAuthSession } from './services/firebase';
+import { auth, db, storage, ensureFirebaseAuthSession, runWithServiceOperatorFirestore } from './services/firebase';
 import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { 
   onAuthStateChanged, 
@@ -354,7 +354,7 @@ const QuizCardItem: React.FC<QuizCardItemProps> = ({ quiz, submission, userPhone
               </div>
 
               <a
-                href="https://www.youtube.com/@NilphaHealthcare"
+                href="https://youtube.com/@nilphamaridoctor?si=KD9GJSvBute_y2Su"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full bg-red-600 hover:bg-red-700 text-white text-xs font-black py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition-all shadow-sm cursor-pointer"
@@ -2294,6 +2294,14 @@ const AdminDashboard: React.FC<{
                               🎟️ কুপন: <span className="font-mono font-black">{order.coupon_code}</span> ({order.coupon_discount_percent}% ছাড় - ৳{order.coupon_discount_amount || 0})
                             </p>
                           )}
+                          {(order.commission_shop_name || order.pharmacy_store_name) && (
+                            <p className="text-[10px] text-emerald-700 font-extrabold flex items-center gap-1 bg-emerald-50 p-1.5 rounded-lg border border-emerald-200">
+                              🏪 ফার্মেসি: {order.commission_shop_name || order.pharmacy_store_name}
+                              {typeof order.commission_amount === 'number' && order.commission_amount > 0 && (
+                                <span className="ml-1 font-black">(৫% কমিশন: ৳{order.commission_amount})</span>
+                              )}
+                            </p>
+                          )}
                           {order.delivery_distance_label && (
                             <p className="text-[10px] text-indigo-600 font-black">
                               📍 দূরত্ব কাভারেজ: {order.delivery_distance_label}
@@ -3952,7 +3960,13 @@ const generateReferralCode = (fullName: string, uid: string) => {
   return `${cleanName}${suffix}`;
 };
 
-const HOME_SERVICES_CATEGORIES = [
+const HOME_SERVICES_CATEGORIES: Array<{
+  id: 'doctors' | 'live_doctor' | 'blood_donation' | 'govt_health' | 'subscriptions' | 'free_doctors' | 'maternity_donation' | 'donation' | 'hospitals' | 'dental' | 'labtests' | 'emergency' | 'buy_medicine' | 'pharmacy_shops' | 'medical_accessories' | 'medical_records';
+  icon: string;
+  label: string;
+  highlight?: boolean;
+  badge?: string;
+}> = [
   { id: 'doctors', icon: '👨‍⚕️', label: 'ডক্টর' },
   { id: 'live_doctor', icon: '🔴', label: 'লাইভ ডক্টর' },
   { id: 'blood_donation', icon: '🩸', label: 'ব্লাড ডোনেট' },
@@ -3966,9 +3980,10 @@ const HOME_SERVICES_CATEGORIES = [
   { id: 'labtests', icon: '🧪', label: 'ল্যাব ও টেস্ট' },
   { id: 'emergency', icon: '🆘', label: 'SOS সেবা' },
   { id: 'buy_medicine', icon: '💊', label: 'ঔষধ পণ্য' },
+  { id: 'pharmacy_shops', icon: '🏪', label: 'ঔষধের দোকান', highlight: true, badge: 'নিকটস্থ' },
   { id: 'medical_accessories', icon: '🩺', label: 'মেডিকেল এক্সেসরিজ' },
   { id: 'medical_records', icon: '📁', label: 'চিকিৎসা পত্র জমা করুন' }
-] as const;
+];
 
 export default function App() {
   const [showLanding, setShowLanding] = useState(false);
@@ -3992,7 +4007,7 @@ export default function App() {
     }
   };
 
-  const [homeSubCategory, setHomeSubCategory] = useState<'doctors' | 'live_doctor' | 'govt_health' | 'blood_donation' | 'hospitals' | 'dental' | 'labtests' | 'emergency' | 'buy_medicine' | 'medical_accessories' | 'medical_records' | 'free_doctors' | 'maternity_donation' | 'donation' | 'subscriptions'>('doctors');
+  const [homeSubCategory, setHomeSubCategory] = useState<'doctors' | 'live_doctor' | 'govt_health' | 'blood_donation' | 'hospitals' | 'dental' | 'labtests' | 'emergency' | 'buy_medicine' | 'pharmacy_shops' | 'medical_accessories' | 'medical_records' | 'free_doctors' | 'maternity_donation' | 'donation' | 'subscriptions'>('doctors');
   const [showLiveDoctorModal, setShowLiveDoctorModal] = useState(false);
   const [liveDoctorSelectedDoc, setLiveDoctorSelectedDoc] = useState<Doctor | null>(null);
   const [user, setUser] = useState<any>(null);
@@ -4081,8 +4096,11 @@ export default function App() {
   const [paymentType, setPaymentType] = useState<'online' | 'offline'>('online');
   const [trxId, setTrxId] = useState('');
   
-  // Coupon States for Checkout
+  // Coupon & Pharmacy 5% Commission States for Checkout
   const [couponsList, setCouponsList] = useState<Coupon[]>([]);
+  const [allPharmacyStores, setAllPharmacyStores] = useState<PharmacyStore[]>([]);
+  const [appliedShopCommission, setAppliedShopCommission] = useState<PharmacyStore | null>(null);
+  const [selectedOrderPharmacyId, setSelectedOrderPharmacyId] = useState<string>('');
   const [couponCodeInput, setCouponCodeInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [couponError, setCouponError] = useState('');
@@ -4096,6 +4114,32 @@ export default function App() {
       setCouponError('অনুগ্রহ করে কুপন কোড লিখুন।');
       return;
     }
+
+    // Check registered Pharmacy Store coupon codes first (gives 5% shop commission on every product)
+    const matchedShop = allPharmacyStores.find(
+      (s) => s.coupon_code && s.coupon_code.trim().toUpperCase() === code
+    );
+    if (matchedShop) {
+      const shopDiscountPct = Math.min(20, Math.max(0, Number(matchedShop.coupon_discount_percent ?? 5)));
+      const virtualCoupon: Coupon = {
+        id: `shop_coupon_${matchedShop.id}`,
+        code,
+        discount_percent: shopDiscountPct,
+        title: `${matchedShop.shop_name} স্টোর কুপন (৫% দোকান কমিশন)`,
+        applicable_to: 'all',
+        is_active: true
+      };
+      setAppliedCoupon(virtualCoupon);
+      setAppliedShopCommission(matchedShop);
+      setSelectedOrderPharmacyId(matchedShop.id);
+      setCouponSuccess(
+        shopDiscountPct > 0
+          ? `🏪 "${matchedShop.shop_name}" কুপন (${code}) যুক্ত হয়েছে! আপনি ${shopDiscountPct}% ছাড় পেয়েছেন এবং দোকান ৫% কমিশন পাবে।`
+          : `🏪 "${matchedShop.shop_name}" কোড (${code}) যুক্ত হয়েছে! এই পণ্যে দোকান ৫% কমিশন পাবে।`
+      );
+      return;
+    }
+
     const result = validateCoupon(
       code,
       showPayment.amount,
@@ -4105,6 +4149,7 @@ export default function App() {
     );
     if (result.valid && result.coupon) {
       setAppliedCoupon(result.coupon);
+      setAppliedShopCommission(null);
       setCouponSuccess(result.message);
     } else {
       setCouponError(result.message);
@@ -4113,6 +4158,8 @@ export default function App() {
 
   const handleRemoveCoupon = () => {
     setAppliedCoupon(null);
+    setAppliedShopCommission(null);
+    setSelectedOrderPharmacyId('');
     setCouponCodeInput('');
     setCouponError('');
     setCouponSuccess('');
@@ -4120,10 +4167,15 @@ export default function App() {
 
   const fetchCouponsList = useCallback(async () => {
     try {
-      const list = await fetchCoupons();
+      const [list, storesSnap] = await Promise.all([
+        fetchCoupons(),
+        getDocs(collection(db, 'pharmacy_stores'))
+      ]);
       setCouponsList(list);
+      const storesList = storesSnap.docs.map(d => ({ id: d.id, ...d.data() } as PharmacyStore));
+      setAllPharmacyStores(storesList);
     } catch (err) {
-      console.warn("Notice: coupons fetch error:", err);
+      console.warn("Notice: coupons/stores fetch error:", err);
     }
   }, []);
   
@@ -4211,6 +4263,7 @@ export default function App() {
   const [hospitals, setHospitals] = useState<Clinic[]>([]);
   const [labTests, setLabTests] = useState<LabTest[]>([]);
   const [isLabTestsServiceEnabled, setIsLabTestsServiceEnabled] = useState<boolean>(true);
+  const labTestsReopenedInMemoryRef = useRef<boolean>(false);
   const [selectedTestCategory, setSelectedTestCategory] = useState<string>('all');
   const [historyTab, setHistoryTab] = useState<'info' | 'history' | 'admin'>('info');
   const [adminSubTab, setAdminSubTab] = useState<'log' | 'users' | 'orders' | 'settings' | 'data'>('log');
@@ -4337,7 +4390,14 @@ export default function App() {
     const couponDiscPct = appliedCoupon ? appliedCoupon.discount_percent : 0;
     const couponDiscAmt = appliedCoupon ? Math.round((showPayment.amount * couponDiscPct) / 100) : 0;
     const discServiceAmount = Math.max(0, showPayment.amount - couponDiscAmt);
-    const userRefCode = profile?.referred_by_code || profile?.referral_code || localStorage.getItem('prefilled_referral_code') || '';
+    const userRefCode = (profile?.referred_by_code || profile?.referral_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase();
+    const selectedShopObj = allPharmacyStores.find(s => s.id === selectedOrderPharmacyId) || null;
+    const refMatchedShop = userRefCode
+      ? allPharmacyStores.find(s => s.coupon_code && s.coupon_code.trim().toUpperCase() === userRefCode)
+      : null;
+    const commissionShop = appliedShopCommission || selectedShopObj || refMatchedShop || null;
+    const commissionAmount = commissionShop ? Math.round(discServiceAmount * 0.05) : 0;
+
     const hospitalLabel = showPayment.isTest
       ? (selectedTestHospital === 'none' ? 'নির্দিষ্ট কোনো হাসপাতাল নেই (অন্য যেকোনো স্থান/বিশ্বস্ত ল্যাব)' : selectedTestHospital)
       : (showPayment.hospitalName || '');
@@ -4365,6 +4425,15 @@ export default function App() {
       coupon_code: appliedCoupon ? appliedCoupon.code : undefined,
       coupon_discount_percent: appliedCoupon ? couponDiscPct : undefined,
       coupon_discount_amount: couponDiscAmt > 0 ? couponDiscAmt : undefined,
+      pharmacy_store_id: commissionShop?.id,
+      pharmacy_store_name: commissionShop?.shop_name,
+      pharmacy_store_phone: commissionShop?.phone,
+      commission_shop_id: commissionShop?.id,
+      commission_shop_name: commissionShop?.shop_name,
+      commission_shop_owner_id: commissionShop?.owner_id,
+      commission_shop_code: commissionShop?.coupon_code,
+      commission_rate: commissionShop ? 5 : undefined,
+      commission_amount: commissionShop ? commissionAmount : undefined,
       status: 'pending',
       created_at: new Date().toISOString()
     };
@@ -4654,8 +4723,31 @@ export default function App() {
 
         const labStatusRef = doc(db, 'settings', 'lab_tests_status');
         const labStatusSnap = await getDoc(labStatusRef);
-        if (labStatusSnap.exists()) {
-          setIsLabTestsServiceEnabled(labStatusSnap.data().enabled ?? true);
+        const alreadyReopenedV2 = labStatusSnap.exists() && labStatusSnap.data()?.reopened_2026_12_02 === true;
+        if (!alreadyReopenedV2) {
+          labTestsReopenedInMemoryRef.current = true;
+          setIsLabTestsServiceEnabled(true);
+          runWithServiceOperatorFirestore(async (serviceDb) => {
+            await setDoc(doc(serviceDb, 'settings', 'lab_tests_status'), {
+              enabled: true,
+              key: 'lab_tests_status',
+              reopened_2026_12_02: true
+            }, { merge: true });
+            const testSnap = await getDocs(collection(serviceDb, 'lab_tests'));
+            const batch = writeBatch(serviceDb);
+            let hasUpdates = false;
+            testSnap.docs.forEach(d => {
+              if (d.data()?.isActive === false) {
+                batch.set(doc(serviceDb, 'lab_tests', d.id), { isActive: true }, { merge: true });
+                hasUpdates = true;
+              }
+            });
+            if (hasUpdates) {
+              await batch.commit();
+            }
+          }).catch((err) => console.warn("Background lab tests enable sync skipped:", err));
+        } else {
+          setIsLabTestsServiceEnabled(labStatusSnap.data()?.enabled ?? true);
         }
       } catch (error: any) {
         console.warn("Notice: Initializing with local settings (Firestore notice):", error?.message || error);
@@ -6197,9 +6289,12 @@ export default function App() {
         ? [...mergedHospitalsList, ...CLINICS.filter(c => !dbHospitals.some(dbH => dbH.id === c.id))]
         : CLINICS;
 
-      const finalTests = dbTests.length > 0
+      const rawFinalTests = dbTests.length > 0
         ? [...dbTests, ...LAB_TESTS.filter(t => !dbTests.some(dbT => dbT.id === t.id))]
         : LAB_TESTS;
+      const finalTests = labTestsReopenedInMemoryRef.current
+        ? rawFinalTests.map(t => ({ ...t, isActive: true }))
+        : rawFinalTests;
 
       setDoctors(sortedMergedDoctors);
       setHospitals(finalHospitals);
@@ -7750,6 +7845,20 @@ export default function App() {
     const couponDiscAmt = appliedCoupon ? Math.round((showPayment.amount * couponDiscPct) / 100) : 0;
     const discountedServiceAmount = Math.max(0, showPayment.amount - couponDiscAmt);
 
+    // Resolve 5% Pharmacy Shop Commission (via Shop Coupon Code, Selected Registered Shop, or Matching Referral Code)
+    const userRefCodeClean = (profile?.referred_by_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase();
+    const selectedOrderShop = allPharmacyStores.find(s => s.id === selectedOrderPharmacyId) || null;
+    const refOrderShop = userRefCodeClean
+      ? allPharmacyStores.find(s => s.coupon_code && s.coupon_code.trim().toUpperCase() === userRefCodeClean)
+      : null;
+    const commissionBeneficiaryShop = appliedShopCommission || selectedOrderShop || refOrderShop || null;
+    const commissionSource: Order['commission_source'] = appliedShopCommission
+      ? 'coupon_code'
+      : selectedOrderShop
+        ? 'registered_location'
+        : 'referral_code';
+    const shopCommissionAmt = commissionBeneficiaryShop ? Math.round(discountedServiceAmount * 0.05) : 0;
+
     setIsProcessing(true);
     const newOrder: Order = {
       user_id: user.uid || user.id,
@@ -7774,6 +7883,16 @@ export default function App() {
       coupon_code: appliedCoupon ? appliedCoupon.code : undefined,
       coupon_discount_percent: appliedCoupon ? appliedCoupon.discount_percent : undefined,
       coupon_discount_amount: couponDiscAmt > 0 ? couponDiscAmt : undefined,
+      pharmacy_store_id: commissionBeneficiaryShop?.id,
+      pharmacy_store_name: commissionBeneficiaryShop?.shop_name,
+      pharmacy_store_phone: commissionBeneficiaryShop?.phone,
+      commission_shop_id: commissionBeneficiaryShop?.id,
+      commission_shop_name: commissionBeneficiaryShop?.shop_name,
+      commission_shop_owner_id: commissionBeneficiaryShop?.owner_id,
+      commission_shop_code: commissionBeneficiaryShop?.coupon_code,
+      commission_rate: commissionBeneficiaryShop ? 5 : undefined,
+      commission_amount: commissionBeneficiaryShop ? shopCommissionAmt : undefined,
+      commission_source: commissionBeneficiaryShop ? commissionSource : undefined,
       subscription_plan_name: profile?.active_subscription?.plan_name || (profile?.active_subscription ? `${profile.active_subscription.package_type === 'test_discount_only' ? 'Package 1 (Test 20% Discount)' : 'Package 2 (Test 20% + Free Doctor Consultation)'} - ${profile.active_subscription.years} Years` : ''),
       referred_by_code: profile?.referred_by_code || profile?.referral_code || localStorage.getItem('prefilled_referral_code') || '',
       status: 'pending',
@@ -7805,7 +7924,8 @@ export default function App() {
         body: JSON.stringify(newOrder)
       }).catch(e => console.log("PHP notify fail:", e));
 
-      const docRef = await addDoc(ordersRef, { ...newOrder, created_at: serverTimestamp() });
+      const cleanOrderPayload = Object.fromEntries(Object.entries(newOrder).filter(([, v]) => v !== undefined));
+      const docRef = await addDoc(ordersRef, { ...cleanOrderPayload, created_at: serverTimestamp() });
       finalizeSuccess(docRef.id);
       fetchAdminData().catch(() => {});
     } catch (error) {
@@ -8633,7 +8753,7 @@ export default function App() {
   if (isLoading) return <div className="h-screen flex items-center justify-center font-black text-blue-600 animate-pulse uppercase tracking-[0.3em]">Nilpha...</div>;
 
   const HOTLINE_CONTACT = "01352669100";
-  const YOUTUBE_CHANNEL_URL = "https://www.youtube.com/@DoctorM-c9k";
+  const YOUTUBE_CHANNEL_URL = "https://youtube.com/@nilphamaridoctor?si=KD9GJSvBute_y2Su";
 
   const activeTransportFee = 
     deliveryDistance === 'within_2km' ? 30 :
@@ -8995,17 +9115,17 @@ export default function App() {
                             <span className="text-[9px] bg-sky-700 px-1.5 py-0.5 rounded font-black shrink-0">কল</span>
                           </a>
 
-                          {/* Video Guide & Rules Button */}
+                          {/* YouTube Channel & Video Guide Button */}
                           <a 
                             href={YOUTUBE_CHANNEL_URL}
                             target="_blank"
                             rel="noopener noreferrer"
-                            title="ব্যবহারের নিয়ম-কানুন ও ভিডিও গাইড"
+                            title="আমাদের ইউটিউব চ্যানেল (@nilphamaridoctor) ভিজিট করুন"
                             className="bg-red-600 hover:bg-red-700 text-white px-2.5 py-2 rounded-xl font-bold text-[11px] shadow-xs active:scale-95 transition-all flex items-center justify-between gap-1.5 border border-red-500/30 cursor-pointer"
                           >
                             <span className="flex items-center gap-1.5 truncate">
                               <Youtube size={14} className="fill-white shrink-0" />
-                              <span className="truncate">ভিডিও গাইড ও নিয়ম</span>
+                              <span className="truncate">ইউটিউব চ্যানেল</span>
                             </span>
                             <span className="text-[9px] bg-red-700 px-1.5 py-0.5 rounded font-black shrink-0">YouTube</span>
                           </a>
@@ -9036,8 +9156,8 @@ export default function App() {
                       {homeSubCategory !== 'doctors' && (
                         <div className="flex justify-between items-center bg-slate-100/50 p-2 rounded-2xl">
                             <h2 className="text-[11px] font-black text-slate-800 uppercase ml-2 tracking-wide">
-                             {homeSubCategory === 'blood_donation' ? '🩸 ব্লাড ডোনেট ও জরুরি রক্তদাতা ডিরেক্টরি' : homeSubCategory === 'live_doctor' ? '🔴 লাইভ ডক্টর — ভিডিও কল কনসালটেশন' : homeSubCategory === 'govt_health' ? '🏛️ সরকারি হাসপাতাল স্বাস্থ্যসেবা ও ই-টিকিট পোর্টাল (আমার স্বাস্থ্য)' : homeSubCategory === 'free_doctors' ? '🎁 আজকের ফ্রি ডাক্তার সেবা ও ডিসকাউন্ট' : homeSubCategory === 'maternity_donation' ? '🤰 গরিব গর্ভবতী মায়েদের সিজার ডেলিভারি অনুদান (৳২,০০০)' : homeSubCategory === 'donation' ? '🤲 মানবতার কল্যাণে ডোনেশন ফান্ড ও ডোনার পোর্টাল' : homeSubCategory === 'hospitals' ? 'হাসপাতাল লিস্ট' : homeSubCategory === 'dental' ? 'ডেন্টাল চেম্বার ও দন্তরোগ সেবা' : homeSubCategory === 'labtests' ? 'ল্যাব টেস্ট' : homeSubCategory === 'buy_medicine' ? 'ঔষধ পণ্য' : homeSubCategory === 'medical_accessories' ? 'মেডিকেল এক্সেসরিজ' : homeSubCategory === 'medical_records' ? '📁 চিকিৎসা পত্র জমা করুন (ডিজিটাল প্রেসক্রিপশন ভল্ট)' : 'জরুরি SOS সেবা'}
-                          </h2>
+                             {homeSubCategory === 'blood_donation' ? '🩸 ব্লাড ডোনেট ও জরুরি রক্তদাতা ডিরেক্টরি' : homeSubCategory === 'live_doctor' ? '🔴 লাইভ ডক্টর — ভিডিও কল কনসালটেশন' : homeSubCategory === 'govt_health' ? '🏛️ সরকারি হাসপাতাল স্বাস্থ্যসেবা ও ই-টিকিট পোর্টাল (আমার স্বাস্থ্য)' : homeSubCategory === 'free_doctors' ? '🎁 আজকের ফ্রি ডাক্তার সেবা ও ডিসকাউন্ট' : homeSubCategory === 'maternity_donation' ? '🤰 গরিব গর্ভবতী মায়েদের সিজার ডেলিভারি অনুদান (৳২,০০০)' : homeSubCategory === 'donation' ? '🤲 মানবতার কল্যাণে ডোনেশন ফান্ড ও ডোনার পোর্টাল' : homeSubCategory === 'hospitals' ? 'হাসপাতাল লিস্ট' : homeSubCategory === 'dental' ? 'ডেন্টাল চেম্বার ও দন্তরোগ সেবা' : homeSubCategory === 'labtests' ? 'ল্যাব টেস্ট' : homeSubCategory === 'buy_medicine' ? 'ঔষধ পণ্য' : homeSubCategory === 'pharmacy_shops' ? '🏪 এলাকার কাছাকাছি ঔষধের দোকানসমূহ' : homeSubCategory === 'medical_accessories' ? 'মেডিকেল এক্সেসরিজ' : homeSubCategory === 'medical_records' ? '📁 চিকিৎসা পত্র জমা করুন (ডিজিটাল প্রেসক্রিপশন ভল্ট)' : 'জরুরি SOS সেবা'}
+                           </h2>
                           <div className="relative">
                             <input 
                               type="text" 
@@ -9071,19 +9191,34 @@ export default function App() {
                                <span>⬅️</span> ডাক্তারদের তালিকায় ফিরে যান
                              </button>
                            </div>
-                           <div className="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-14 gap-1.5">
+                           <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
                              {HOME_SERVICES_CATEGORIES.map(cat => (
                                <button 
                                  key={cat.id} 
                                  onClick={() => { 
-                                   setHomeSubCategory(cat.id as any); 
+                                   setHomeSubCategory(cat.id); 
                                    setSelectedHospitalId(null); 
                                    setSearchTerm(''); 
                                    setSelectedSpecialty(null); 
-                                   setSelectedDay(null);
+                                   setSelectedDay(null); 
                                  }}
-                                 className={`flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl transition-all cursor-pointer ${homeSubCategory === cat.id ? 'bg-blue-600 text-white shadow-lg scale-105' : 'bg-white text-slate-500 border border-slate-100 hover:border-slate-300'}`}
+                                 className={`relative flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl transition-all cursor-pointer ${
+                                   homeSubCategory === cat.id
+                                     ? cat.highlight
+                                       ? 'bg-emerald-600 text-white shadow-lg scale-105 ring-2 ring-emerald-300'
+                                       : 'bg-blue-600 text-white shadow-lg scale-105'
+                                     : cat.highlight
+                                       ? 'bg-gradient-to-br from-emerald-50 via-teal-50 to-amber-50 text-emerald-900 border-2 border-emerald-500 shadow-md shadow-emerald-100 ring-2 ring-emerald-200/70 hover:scale-105'
+                                       : 'bg-white text-slate-500 border border-slate-100 hover:border-slate-300'
+                                 }`}
                                >
+                                 {cat.badge && (
+                                   <span className={`absolute -top-1.5 right-1 text-[7px] font-black px-1.5 py-0.5 rounded-full shadow-xs ${
+                                     homeSubCategory === cat.id ? 'bg-amber-300 text-slate-900' : 'bg-emerald-600 text-white'
+                                   }`}>
+                                     {cat.badge}
+                                   </span>
+                                 )}
                                  <span className="text-xl">{cat.icon}</span>
                                  <span className="text-[9px] font-black uppercase tracking-tight text-center leading-none">{cat.label}</span>
                                </button>
@@ -9105,19 +9240,34 @@ export default function App() {
                                   আমাদের সেবাসমূহ
                                 </h2>
                               </div>
-                              <div className="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-14 gap-1.5">
+                              <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
                                 {HOME_SERVICES_CATEGORIES.map(cat => (
                                   <button 
                                     key={cat.id} 
                                     onClick={() => { 
-                                      setHomeSubCategory(cat.id as any); 
+                                      setHomeSubCategory(cat.id); 
                                       setSelectedHospitalId(null); 
                                       setSearchTerm(''); 
                                       setSelectedSpecialty(null); 
-                                      setSelectedDay(null);
+                                      setSelectedDay(null); 
                                     }}
-                                    className={`flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl transition-all cursor-pointer ${homeSubCategory === cat.id ? 'bg-blue-600 text-white shadow-lg scale-105' : 'bg-white text-slate-500 border border-slate-100 hover:border-slate-300'}`}
+                                    className={`relative flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl transition-all cursor-pointer ${
+                                      homeSubCategory === cat.id
+                                        ? cat.highlight
+                                          ? 'bg-emerald-600 text-white shadow-lg scale-105 ring-2 ring-emerald-300'
+                                          : 'bg-blue-600 text-white shadow-lg scale-105'
+                                        : cat.highlight
+                                          ? 'bg-gradient-to-br from-emerald-50 via-teal-50 to-amber-50 text-emerald-900 border-2 border-emerald-500 shadow-md shadow-emerald-100 ring-2 ring-emerald-200/70 hover:scale-105'
+                                          : 'bg-white text-slate-500 border border-slate-100 hover:border-slate-300'
+                                    }`}
                                   >
+                                    {cat.badge && (
+                                      <span className={`absolute -top-1.5 right-1 text-[7px] font-black px-1.5 py-0.5 rounded-full shadow-xs ${
+                                        homeSubCategory === cat.id ? 'bg-amber-300 text-slate-900' : 'bg-emerald-600 text-white'
+                                      }`}>
+                                        {cat.badge}
+                                      </span>
+                                    )}
                                     <span className="text-xl">{cat.icon}</span>
                                     <span className="text-[9px] font-black uppercase tracking-tight text-center leading-none">{cat.label}</span>
                                   </button>
@@ -9890,13 +10040,14 @@ export default function App() {
                          </div>
                        )}
 
-                       {(homeSubCategory === 'buy_medicine' || homeSubCategory === 'medical_accessories') && (
+                       {(homeSubCategory === 'buy_medicine' || homeSubCategory === 'pharmacy_shops' || homeSubCategory === 'medical_accessories') && (
                          <BuyMedicineSection 
                            user={user}
                            profile={profile}
                            db={db}
                            onOpenAuth={() => setShowAuthModal(true)}
                            initialCategory={homeSubCategory === 'medical_accessories' ? 'equipment' : 'all'}
+                           initialSubTab={homeSubCategory === 'pharmacy_shops' ? 'shops' : 'browse'}
                            onOpenWhatsAppOrder={(type, itemName) => handleOpenServiceWhatsAppOrder(type, itemName || '')}
                          />
                        )}
@@ -11015,7 +11166,8 @@ export default function App() {
                         {allOrders.map(order => {
                           const breakdown = getOrderBreakdown(order);
                           const waMessage = buildOrderWhatsAppMessage(order, undefined, 'clinic_confirmation');
-                          const waHref = buildWhatsAppHref(WHATSAPP_NUMBER, waMessage, true);
+                          const waTargetPhone = order.pharmacy_store_phone || WHATSAPP_NUMBER;
+                          const waHref = buildWhatsAppHref(waTargetPhone, waMessage, true);
                           const ordKey = order.id || `${order.created_at}_${order.item_name}`;
                           const isPreviewOpen = expandedPatientOrderPreviewId === ordKey;
 
@@ -11044,6 +11196,12 @@ export default function App() {
                                   <h4 className="text-sm font-black text-slate-800 mt-1.5">{order.item_name}</h4>
                                   {order.hospital_name && (
                                     <p className="text-[10px] text-blue-600 font-bold">🏥 {order.hospital_name}</p>
+                                  )}
+                                  {(order.pharmacy_store_name || order.commission_shop_name) && (
+                                    <p className="text-[10px] text-emerald-700 font-bold">
+                                      🏪 দোকান: {order.pharmacy_store_name || order.commission_shop_name}
+                                      {order.pharmacy_store_phone ? ` (${order.pharmacy_store_phone})` : ''}
+                                    </p>
                                   )}
                                 </div>
                                 <div className="text-right shrink-0">
@@ -11318,11 +11476,33 @@ export default function App() {
                     )}
 
                     <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
-                      💡 কুপন কোড দিলে টেস্ট ফি থেকে স্বয়ংক্রিয়ভাবে শতকরা (%) নির্ধারিত টাকা ডিসকাউন্ট বাদ হয়ে যাবে।
+                      💡 কুপন কোড বা নিবন্ধিত ফার্মেসি দোকানের কোড দিলে ছাড়ের পাশাপাশি দোকানটি প্রতিটি প্রোডাক্টে ৫% কমিশন পাবে।
                     </p>
                   </div>
                 )}
               </div>
+
+              {/* Optional Pharmacy Shop Reference Selector (for 5% Shop Commission) */}
+              {allPharmacyStores.length > 0 && (
+                <div className="bg-emerald-50/70 p-3.5 rounded-2xl border border-emerald-200 space-y-2">
+                  <label className="text-[11px] font-black text-emerald-950 flex items-center justify-between gap-2">
+                    <span>🏪 নিবন্ধিত ফার্মেসি দোকানের মাধ্যমে অর্ডার (ঐচ্ছিক)</span>
+                    <span className="text-[9px] bg-emerald-600 text-white px-2 py-0.5 rounded-full font-black">৫% দোকান কমিশন</span>
+                  </label>
+                  <select
+                    value={selectedOrderPharmacyId}
+                    onChange={(e) => setSelectedOrderPharmacyId(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-bold text-slate-900 outline-none"
+                  >
+                    <option value="">কোনো নির্দিষ্ট দোকান নির্বাচন করা নেই</option>
+                    {allPharmacyStores.map(store => (
+                      <option key={store.id} value={store.id}>
+                        {store.shop_name} ({store.district}) {store.coupon_code ? `- কোড: ${store.coupon_code}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Hospital Choice for Test Order */}
               {showPayment.isTest && (

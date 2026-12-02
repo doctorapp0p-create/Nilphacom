@@ -4,7 +4,6 @@ import {
   getDocs, 
   addDoc, 
   query, 
-  where,
   orderBy,
   doc,
   deleteDoc
@@ -17,20 +16,31 @@ import {
   Trash2, 
   MapPin, 
   Phone, 
-  ShieldCheck, 
   CheckCircle2, 
   Check,
   Search, 
   CreditCard, 
   ChevronRight, 
-  Info, 
   PlusCircle,
-  FileText,
   ThumbsUp,
   ThumbsDown,
   Star,
-  MessageSquare
+  MessageSquare,
+  ExternalLink,
+  Navigation,
+  Tag,
+  Coins,
+  Palette,
+  Copy,
+  Pill,
+  ArrowLeft,
+  Clock
 } from 'lucide-react';
+import { Coupon, Order, PharmacyProductItem, PharmacyStore } from '../../types';
+import { fetchCoupons, validateCoupon } from '../services/couponService';
+import { buildOrderWhatsAppMessage, buildWhatsAppHref } from '../utils/orderWhatsApp';
+import { generateShopCouponCode, getShopDirectionsUrl, getShopMapUrl, getShopTheme, SHOP_THEMES } from '../utils/pharmacyMaps';
+import { PharmacyOwnerPanel } from './PharmacyOwnerPanel';
 import { DISTRICTS } from '../../constants';
 import { ALL_DISTRICTS_DATA } from '../data/addressData';
 import { 
@@ -74,6 +84,7 @@ interface BuyMedicineSectionProps {
   db: any;
   onOpenAuth: () => void;
   initialCategory?: 'all' | 'medicine' | 'equipment';
+  initialSubTab?: 'browse' | 'shops' | 'my_shop' | 'register';
   onOpenWhatsAppOrder?: (type: 'medicine' | 'accessories', itemName?: string) => void;
 }
 
@@ -84,16 +95,20 @@ interface CartItem {
   quantity: number;
 }
 
-export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCategory = 'all', onOpenWhatsAppOrder }: BuyMedicineSectionProps) {
+export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCategory = 'all', initialSubTab = 'browse', onOpenWhatsAppOrder }: BuyMedicineSectionProps) {
   // Navigation tabs within Section
-  const [subTab, setSubTab] = useState<'browse' | 'shops' | 'register'>('browse');
+  const [subTab, setSubTab] = useState<'browse' | 'shops' | 'my_shop' | 'register'>(initialSubTab);
   
   // Filtering states
   const [productFilter, setProductFilter] = useState<'all' | 'medicine' | 'equipment'>(initialCategory);
-  const [selectedCompany, setSelectedCompany] = useState<string>('square'); // Default to Square Pharmaceuticals
+  const [selectedCompany, setSelectedCompany] = useState<string>('all'); // Show all medicines & shop products by default
   const [selectedType, setSelectedType] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedDistrict, setSelectedDistrict] = useState<string>('Nilphamari');
+  const [selectedDistrict, setSelectedDistrict] = useState<string>('ALL');
+
+  // Storefront view state (visiting a specific registered shop)
+  const [activeStorefrontShopId, setActiveStorefrontShopId] = useState<string | null>(null);
+  const [storefrontSearch, setStorefrontSearch] = useState('');
 
   // Update productFilter when initialCategory changes from parent
   useEffect(() => {
@@ -102,22 +117,58 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
     }
   }, [initialCategory]);
 
+  // Sync subTab when parent switches between ঔষধ পণ্য & ঔষধের দোকান
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+      if (initialSubTab === 'shops') {
+        setActiveStorefrontShopId(null);
+      }
+      setIsCheckingOut(false);
+      setOrderConfirmed(null);
+    }
+  }, [initialSubTab]);
+
   // Cart & Orders
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [orderConfirmed, setOrderConfirmed] = useState<string | null>(null);
+  const [confirmedOrderRecord, setConfirmedOrderRecord] = useState<{ order: Order; shop: PharmacyStore | null } | null>(null);
 
   // Registered Shops
-  const [shops, setShops] = useState<any[]>([]);
+  const [shops, setShops] = useState<PharmacyStore[]>([]);
   const [loadingShops, setLoadingShops] = useState(false);
+
+  // Coupons list (admin + shop coupons)
+  const [couponsList, setCouponsList] = useState<Coupon[]>([]);
+  const [checkoutCouponInput, setCheckoutCouponInput] = useState('');
+  const [appliedCouponInfo, setAppliedCouponInfo] = useState<{
+    code: string;
+    discountPercent: number;
+    title: string;
+    shop?: PharmacyStore;
+  } | null>(null);
+  const [couponError, setCouponError] = useState('');
+  const [couponSuccess, setCouponSuccess] = useState('');
 
   // Shop registration state
   const [registering, setRegistering] = useState(false);
   const [shopName, setShopName] = useState('');
   const [shopPhone, setShopPhone] = useState('');
+  const [shopWhatsapp, setShopWhatsapp] = useState('');
+  const [shopBkash, setShopBkash] = useState('');
+  const [shopNagad, setShopNagad] = useState('');
+  const [shopCodEnabled, setShopCodEnabled] = useState(true);
+  const [shopDeliveryFee, setShopDeliveryFee] = useState('30');
+  const [shopTagline, setShopTagline] = useState('');
+  const [shopThemeColor, setShopThemeColor] = useState<NonNullable<PharmacyStore['theme_color']>>('blue');
+  const [shopCouponCode, setShopCouponCode] = useState('');
   const [shopDistrict, setShopDistrict] = useState('Nilphamari');
-  const [shopAddress, setShopAddress] = useState('');
   const [registerSuccess, setRegisterSuccess] = useState(false);
+  const [shopMapUrl, setShopMapUrl] = useState('');
+  const [shopLatitude, setShopLatitude] = useState('');
+  const [shopLongitude, setShopLongitude] = useState('');
+  const [detectingRegGps, setDetectingRegGps] = useState(false);
 
   // Custom structured address states for Shop Registration
   const [shopUpazila, setShopUpazila] = useState('');
@@ -127,8 +178,8 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
   // Checkout info state
   const [buyerName, setBuyerName] = useState(profile?.full_name || '');
   const [buyerPhone, setBuyerPhone] = useState(profile?.phone || '');
-  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [selectedShopId, setSelectedShopId] = useState<string>('');
+  const [paymentMode, setPaymentMode] = useState<'cod' | 'shop_mobile'>('cod');
   const [paymentMethod, setPaymentMethod] = useState<'bkash' | 'nagad'>('bkash');
   const [senderNumber, setSenderNumber] = useState('');
   const [transactionId, setTransactionId] = useState('');
@@ -157,6 +208,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       if (profile.district) {
         const mapBnToId: Record<string, string> = {
           'নীলফামারী': 'Nilphamari',
+          'পঞ্চগড়': 'Panchagarh',
           'ঢাকা': 'Dhaka',
           'চট্টগ্রাম': 'Chattogram',
           'সিলেট': 'Sylhet',
@@ -169,7 +221,6 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
         };
         const districtId = mapBnToId[profile.district] || profile.district;
         setDeliveryDistrict(districtId);
-        setSelectedDistrict(districtId);
       }
       if (profile.upazila) {
         const mapBnToId: Record<string, string> = {
@@ -192,15 +243,14 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
     }
   }, [profile]);
 
-  // Fetch registered shops on load & tab change
+  // Fetch registered shops & coupons on load
   const fetchShops = async () => {
     setLoadingShops(true);
     try {
       const q = query(collection(db, 'pharmacy_stores'), orderBy('created_at', 'desc'));
       const snap = await getDocs(q);
-      const list = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as PharmacyStore));
       setShops(list);
-      // Auto-select first store if none selected
       if (list.length > 0 && !selectedShopId) {
         setSelectedShopId(list[0].id);
       }
@@ -279,6 +329,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
   useEffect(() => {
     fetchShops();
     fetchReviews();
+    fetchCoupons().then(setCouponsList).catch(() => {});
   }, [db]);
 
   // Sync profile data when loaded
@@ -380,7 +431,9 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
 
   // Sort registered shops in the directory tab based on user's address matching
   const sortedShopsByDirectoryProximity = useMemo(() => {
-    const list = shops.filter(s => s.district === selectedDistrict || s.district === DISTRICT_MAP[selectedDistrict]);
+    const list = selectedDistrict === 'ALL'
+      ? shops
+      : shops.filter(s => s.district === selectedDistrict || s.district === DISTRICT_MAP[selectedDistrict]);
     
     return list.map(shop => {
       let score = 0;
@@ -396,7 +449,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
         
         if (delUpazilaBn && shopUpazilaBn && (
           delUpazilaBn.trim().toLowerCase() === shopUpazilaBn.trim().toLowerCase() ||
-          deliveryUpazila.trim().toLowerCase() === shop.upazila?.trim().toLowerCase()
+          deliveryUpazila.trim().toLowerCase() === (shop.upazila || '').trim().toLowerCase()
         )) {
           score += 50;
           
@@ -409,36 +462,84 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
     }).sort((a, b) => b.proximityScore - a.proximityScore);
   }, [shops, selectedDistrict, deliveryDistrict, deliveryUpazila, deliveryUnion]);
 
-  // Auto-select closest shop when address or shops list changes
+  const activeStorefrontShop = useMemo(
+    () => shops.find(s => s.id === activeStorefrontShopId) || null,
+    [shops, activeStorefrontShopId]
+  );
+
+  const selectedShopObj = useMemo(
+    () => shops.find(s => s.id === selectedShopId) || null,
+    [shops, selectedShopId]
+  );
+
+  // Auto-select closest shop only if user isn't inside a specific shop storefront and hasn't explicitly picked a valid shop
   useEffect(() => {
+    if (activeStorefrontShopId && shops.some(s => s.id === activeStorefrontShopId)) {
+      setSelectedShopId(activeStorefrontShopId);
+      return;
+    }
+    if (selectedShopId && shops.some(s => s.id === selectedShopId)) {
+      return;
+    }
     if (sortedShopsByProximity.length > 0) {
       setSelectedShopId(sortedShopsByProximity[0].id);
     } else {
       setSelectedShopId('');
     }
-  }, [deliveryDistrict, deliveryUpazila, deliveryUnion, shops]);
+  }, [activeStorefrontShopId, sortedShopsByProximity, shops]);
 
-  // Cart actions
+  // All custom medicines added by local shop owners (discoverable & searchable in browse too)
+  const localShopMedicines = useMemo(() => {
+    const items: Array<{ med: PharmacyProductItem; shop: PharmacyStore }> = [];
+    const q = searchQuery.trim().toLowerCase();
+    shops.forEach(shop => {
+      const meds = Array.isArray(shop.medicines) ? shop.medicines : [];
+      meds.forEach(med => {
+        if (productFilter !== 'all' && med.category !== productFilter) return;
+        if (selectedType !== 'all' && med.type && med.type !== selectedType) return;
+        const matchesQ = !q ||
+          med.name.toLowerCase().includes(q) ||
+          (med.bnName && med.bnName.toLowerCase().includes(q)) ||
+          med.generic.toLowerCase().includes(q) ||
+          med.unit.toLowerCase().includes(q) ||
+          (med.company && med.company.toLowerCase().includes(q)) ||
+          (med.description && med.description.toLowerCase().includes(q)) ||
+          (med.type && med.type.toLowerCase().includes(q)) ||
+          shop.shop_name.toLowerCase().includes(q) ||
+          (shop.district && shop.district.toLowerCase().includes(q)) ||
+          (shop.address && shop.address.toLowerCase().includes(q));
+        if (matchesQ) {
+          items.push({ med, shop });
+        }
+      });
+    });
+    return items;
+  }, [shops, searchQuery, productFilter, selectedType]);
+
   const addToCart = (product: ProductItem) => {
     setCart(prev => {
       const existing = prev.find(item => item.product.id === product.id);
       if (existing) {
-        return prev.map(item => item.product.id === product.id ? { ...item, quantity: item.quantity + 1 } : item);
+        return prev.map(item =>
+          item.product.id === product.id
+            ? { ...item, quantity: item.quantity + 1 }
+            : item
+        );
       }
       return [...prev, { product, quantity: 1 }];
     });
   };
 
   const updateQuantity = (productId: string, delta: number) => {
-    setCart(prev => {
-      return prev.map(item => {
-        if (item.product.id === productId) {
-          const newQty = item.quantity + delta;
-          return newQty > 0 ? { ...item, quantity: newQty } : null;
-        }
-        return item;
-      }).filter(Boolean) as CartItem[];
-    });
+    setCart(prev =>
+      prev
+        .map(item =>
+          item.product.id === productId
+            ? { ...item, quantity: item.quantity + delta }
+            : item
+        )
+        .filter(item => item.quantity > 0)
+    );
   };
 
   const removeFromCart = (productId: string) => {
@@ -446,8 +547,101 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
   };
 
   const cartTotal = useMemo(() => {
-    return cart.reduce((total, item) => total + (item.product.price * item.quantity), 0);
+    return cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
   }, [cart]);
+
+  const toCartProduct = (med: PharmacyProductItem, shopName?: string): ProductItem => ({
+    id: med.id,
+    name: med.name,
+    bnName: med.bnName || med.name,
+    generic: med.generic,
+    company: med.company || shopName || 'Local Pharmacy',
+    companyBn: med.company || shopName || 'স্থানীয় ফার্মেসি',
+    type: (med.type as ProductItem['type']) || 'Tablet',
+    typeBn: med.type || 'ঔষধ',
+    unit: med.unit,
+    price: med.price,
+    originalPrice: med.originalPrice,
+    category: med.category,
+    image: med.image || 'https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&q=80&w=300',
+    description: med.description || `${med.generic} (${med.unit})`,
+    bnDescription: med.description || `${med.generic} • প্যাকেট: ${med.unit}`
+  });
+
+  const handleApplyCheckoutCoupon = (overrideCode?: string) => {
+    setCouponError('');
+    setCouponSuccess('');
+    const cleanCode = (overrideCode || checkoutCouponInput).trim().toUpperCase();
+    if (!cleanCode) {
+      setCouponError('অনুগ্রহ করে কুপন কোড লিখুন।');
+      return;
+    }
+
+    // 1. Check Pharmacy Shop coupon codes first
+    const matchedShop = shops.find(
+      s => s.coupon_code && s.coupon_code.trim().toUpperCase() === cleanCode
+    );
+    if (matchedShop) {
+      const pct = Math.min(20, Math.max(0, Number(matchedShop.coupon_discount_percent ?? 5)));
+      setAppliedCouponInfo({
+        code: cleanCode,
+        discountPercent: pct,
+        title: `${matchedShop.shop_name} স্টোর কুপন (৫% দোকান কমিশন)`,
+        shop: matchedShop
+      });
+      setCouponSuccess(
+        pct > 0
+          ? `🏪 "${matchedShop.shop_name}" কুপন (${cleanCode}) যুক্ত হয়েছে! আপনি ${pct}% ছাড় পেয়েছেন ও দোকানটি ৫% কমিশন পাবে।`
+          : `🏪 "${matchedShop.shop_name}" কোড (${cleanCode}) যুক্ত হয়েছে! এই অর্ডারে দোকানটি ৫% কমিশন পাবে।`
+      );
+      return;
+    }
+
+    // 2. Fallback to system Coupons
+    const result = validateCoupon(cleanCode, cartTotal, 'medicines', couponsList, profile);
+    if (result.valid && result.coupon) {
+      setAppliedCouponInfo({
+        code: result.coupon.code,
+        discountPercent: result.coupon.discount_percent,
+        title: result.coupon.title
+      });
+      setCouponSuccess(result.message);
+    } else {
+      setCouponError(result.message);
+    }
+  };
+
+  const handleRemoveCheckoutCoupon = () => {
+    setAppliedCouponInfo(null);
+    setCheckoutCouponInput('');
+    setCouponError('');
+    setCouponSuccess('');
+  };
+
+  const handleDetectRegistrationGps = () => {
+    if (!navigator.geolocation) {
+      alert('আপনার ব্রাউজারে GPS লোকেশন সাপোর্ট নেই।');
+      return;
+    }
+    setDetectingRegGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        setShopLatitude(String(lat));
+        setShopLongitude(String(lng));
+        if (!shopMapUrl) {
+          setShopMapUrl(`https://www.google.com/maps/search/?api=1&query=${lat},${lng}`);
+        }
+        setDetectingRegGps(false);
+      },
+      () => {
+        setDetectingRegGps(false);
+        alert('GPS লোকেশন পাওয়া যায়নি। ব্রাউজার লোকেশন অনুমতি দিন অথবা Google Maps লিংক দিন।');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
 
   // Handle Shop Registration Submit
   const handleRegisterShop = async (e: React.FormEvent) => {
@@ -457,9 +651,9 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       return;
     }
 
-    let fullShopAddress = '';
     const districtMap: Record<string, string> = {
       'Nilphamari': 'নীলফামারী',
+      'Panchagarh': 'পঞ্চগড়',
       'Dhaka': 'ঢাকা',
       'Chattogram': 'চট্টগ্রাম',
       'Sylhet': 'সিলেট',
@@ -476,30 +670,58 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       return;
     }
     const upazilaNameBn = ALL_DISTRICTS_DATA[shopDistrict]?.upazilas.find(u => u.id === shopUpazila)?.name || shopUpazila;
-    fullShopAddress = `${shopVillage}, ইউনিয়ন: ${shopUnion}, উপজেলা: ${upazilaNameBn}, জেলা: ${mappedDistrictBn}`;
+    const fullShopAddress = `${shopVillage}, ইউনিয়ন: ${shopUnion}, উপজেলা: ${upazilaNameBn}, জেলা: ${mappedDistrictBn}`;
+    const cleanCoupon = (shopCouponCode || generateShopCouponCode(shopName)).trim().toUpperCase().replace(/\s+/g, '');
+    const parsedLat = shopLatitude.trim() ? Number(shopLatitude.trim()) : undefined;
+    const parsedLng = shopLongitude.trim() ? Number(shopLongitude.trim()) : undefined;
 
     setRegistering(true);
     try {
-      const newShop = {
+      const newShop: Record<string, any> = {
         owner_id: user.uid,
-        shop_name: shopName,
-        phone: shopPhone,
+        owner_name: profile?.full_name || '',
+        shop_name: shopName.trim(),
+        tagline: shopTagline.trim(),
+        theme_color: shopThemeColor,
+        opening_hours: 'সকাল ৮টা - রাত ১১টা (প্রতিদিন)',
+        phone: shopPhone.trim(),
+        whatsapp_number: (shopWhatsapp || shopPhone).trim(),
+        bkash_number: shopBkash.trim(),
+        nagad_number: shopNagad.trim(),
+        cod_enabled: shopCodEnabled,
+        delivery_fee: Math.max(0, Number(shopDeliveryFee) || 30),
         district: mappedDistrictBn,
         address: fullShopAddress,
         upazila: shopUpazila,
         union: shopUnion,
         village: shopVillage,
-        status: 'approved', // Auto-approved for instant display
+        map_url: shopMapUrl.trim(),
+        coupon_code: cleanCoupon,
+        coupon_discount_percent: 5,
+        commission_rate: 5,
+        medicines: [],
+        status: 'approved',
         created_at: new Date().toISOString()
       };
+      if (parsedLat !== undefined && !Number.isNaN(parsedLat)) newShop.latitude = parsedLat;
+      if (parsedLng !== undefined && !Number.isNaN(parsedLng)) newShop.longitude = parsedLng;
+
       await addDoc(collection(db, 'pharmacy_stores'), newShop);
       setRegisterSuccess(true);
       setShopName('');
       setShopPhone('');
+      setShopWhatsapp('');
+      setShopBkash('');
+      setShopNagad('');
+      setShopTagline('');
+      setShopCouponCode('');
+      setShopMapUrl('');
+      setShopLatitude('');
+      setShopLongitude('');
       setShopUpazila('');
       setShopUnion('');
       setShopVillage('');
-      fetchShops(); // Refresh shops list
+      await fetchShops();
     } catch (e) {
       console.error("Error registering shop:", e);
       alert("রেজিস্ট্রেশন করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।");
@@ -507,6 +729,22 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       setRegistering(false);
     }
   };
+
+  // Pricing & Commission memos for Checkout
+  const activeDeliveryFee = useMemo(() => {
+    if (selectedShopObj && typeof selectedShopObj.delivery_fee === 'number') {
+      return selectedShopObj.delivery_fee;
+    }
+    return 50;
+  }, [selectedShopObj]);
+
+  const checkoutDiscountAmount = useMemo(() => {
+    if (!appliedCouponInfo || appliedCouponInfo.discountPercent <= 0) return 0;
+    return Math.round((cartTotal * appliedCouponInfo.discountPercent) / 100);
+  }, [cartTotal, appliedCouponInfo]);
+
+  const netProductAmount = Math.max(0, cartTotal - checkoutDiscountAmount);
+  const grandTotalPayable = netProductAmount + activeDeliveryFee;
 
   // Handle Order Submit
   const handlePlaceOrder = async (e: React.FormEvent) => {
@@ -520,14 +758,14 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       alert("ক্রেতা ও নিকটবর্তী দোকানের তথ্য সম্পূর্ণ পূরণ করুন।");
       return;
     }
-    if (!senderNumber || !transactionId) {
-      alert("পেমেন্ট সম্পন্ন করে সেন্ডার নাম্বার ও ট্রানজেকশন আইডি প্রদান করুন।");
+    if (paymentMode === 'shop_mobile' && (!senderNumber || !transactionId)) {
+      alert("অনলাইন পেমেন্টের জন্য সেন্ডার নাম্বার ও ট্রানজেকশন আইডি প্রদান করুন।");
       return;
     }
 
-    let finalDeliveryAddress = '';
     const districtMap: Record<string, string> = {
       'Nilphamari': 'নীলফামারী',
+      'Panchagarh': 'পঞ্চগড়',
       'Dhaka': 'ঢাকা',
       'Chattogram': 'চট্টগ্রাম',
       'Sylhet': 'সিলেট',
@@ -544,42 +782,97 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       return;
     }
     const upazilaNameBn = ALL_DISTRICTS_DATA[deliveryDistrict]?.upazilas.find(u => u.id === deliveryUpazila)?.name || deliveryUpazila;
-    finalDeliveryAddress = `${deliveryVillage}, ইউনিয়ন: ${deliveryUnion}, উপজেলা: ${upazilaNameBn}, জেলা: ${mappedDeliveryDistrictBn}`;
+    const finalDeliveryAddress = `${deliveryVillage}, ইউনিয়ন: ${deliveryUnion}, উপজেলা: ${upazilaNameBn}, জেলা: ${mappedDeliveryDistrictBn}`;
 
     setPlacingOrder(true);
     try {
-      // Find selected shop name
-      const shopObj = shops.find(s => s.id === selectedShopId);
+      const shopObj = shops.find(s => s.id === selectedShopId) || null;
       const storeName = shopObj ? shopObj.shop_name : "General Pharmacy Store";
 
-      // Items text compilation
-      const itemsDescription = cart.map(item => `${item.product.name} x ${item.quantity}`).join(', ');
+      // Resolve 5% commission beneficiary shop
+      const userRefCode = (profile?.referred_by_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase();
+      const refMatchedShop = userRefCode
+        ? shops.find(s => s.coupon_code && s.coupon_code.trim().toUpperCase() === userRefCode)
+        : null;
 
-      const orderData = {
+      const commissionShop = appliedCouponInfo?.shop || shopObj || refMatchedShop || null;
+      const commissionSource: Order['commission_source'] = appliedCouponInfo?.shop
+        ? 'coupon_code'
+        : activeStorefrontShopId === shopObj?.id
+          ? 'shop_storefront'
+          : shopObj
+            ? 'registered_location'
+            : 'referral_code';
+      const commissionAmount = commissionShop ? Math.round(netProductAmount * 0.05) : 0;
+
+      const itemsDescription = cart
+        .map(item => `${item.product.bnName || item.product.name}${item.product.unit ? ` (${item.product.unit})` : ''} x ${item.quantity}`)
+        .join(', ');
+
+      const hasEquipment = cart.some(i => i.product.category === 'equipment');
+      const isCod = paymentMode === 'cod';
+      const generatedTrx = isCod
+        ? `COD-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+        : transactionId.trim().toUpperCase();
+
+      const orderData: Order = {
         user_id: user.uid,
         user_email: user.email || toVirtualEmail(buyerPhone),
         item_name: `ঔষধ ও মেডিকেল পণ্য: ${itemsDescription} (${storeName})`,
-        amount: cartTotal + 50, // Price + Shipping
-        shipping: 50,
-        payment_method: paymentMethod,
-        payment_type: 'online',
+        order_type: hasEquipment && cart.every(i => i.product.category === 'equipment') ? 'accessory' : 'medicine',
+        amount: netProductAmount,
+        original_amount: cartTotal,
+        shipping: activeDeliveryFee,
+        payment_method: isCod
+          ? `ক্যাশ অন ডেলিভারি (দোকান: ${shopObj?.phone || ''})`
+          : `${paymentMethod === 'bkash' ? 'bKash' : 'Nagad'} (দোকানের নাম্বার: ${
+              paymentMethod === 'bkash'
+                ? (shopObj?.bkash_number || shopObj?.phone || '01518395772')
+                : (shopObj?.nagad_number || shopObj?.phone || '01846800973')
+            })`,
+        payment_type: isCod ? 'offline' : 'online',
         sender_name: buyerName,
         sender_contact: buyerPhone,
-        trx_id: transactionId,
+        patient_name: buyerName,
+        trx_id: generatedTrx,
         status: 'pending',
         pharmacy_store_id: selectedShopId,
         pharmacy_store_name: storeName,
+        pharmacy_store_phone: shopObj?.phone || '',
+        commission_shop_id: commissionShop?.id,
+        commission_shop_name: commissionShop?.shop_name,
+        commission_shop_owner_id: commissionShop?.owner_id,
+        commission_shop_code: commissionShop?.coupon_code,
+        commission_rate: commissionShop ? 5 : undefined,
+        commission_amount: commissionAmount,
+        commission_source: commissionShop ? commissionSource : undefined,
+        coupon_code: appliedCouponInfo?.code,
+        coupon_discount_percent: appliedCouponInfo?.discountPercent,
+        coupon_discount_amount: checkoutDiscountAmount > 0 ? checkoutDiscountAmount : undefined,
+        items: cart.map(item => ({
+          id: item.product.id,
+          name: `${item.product.bnName || item.product.name}${item.product.unit ? ` (${item.product.unit})` : ''}`,
+          price: item.product.price,
+          quantity: item.quantity,
+          category: item.product.category
+        })),
         delivery_address: finalDeliveryAddress,
+        referred_by_code: userRefCode || undefined,
         created_at: new Date().toISOString()
       };
 
-      const docRef = await addDoc(collection(db, 'orders'), orderData);
+      const cleanOrderDoc = Object.fromEntries(Object.entries(orderData).filter(([, v]) => v !== undefined));
+      const docRef = await addDoc(collection(db, 'orders'), cleanOrderDoc);
       setOrderConfirmed(docRef.id);
+      setConfirmedOrderRecord({
+        order: { ...orderData, id: docRef.id },
+        shop: shopObj
+      });
       setCart([]);
       setIsCheckingOut(false);
       setSenderNumber('');
       setTransactionId('');
-      setDeliveryAddress('');
+      handleRemoveCheckoutCoupon();
     } catch (e) {
       console.error("Error creating order:", e);
       alert("অর্ডার সম্পন্ন করতে সমস্যা হয়েছে। দয়া করে পুনরায় চেষ্টা করুন।");
@@ -591,22 +884,28 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
   return (
     <div className="space-y-6 text-left">
       {/* Sub tabs inside Buy Medicine category */}
-      <div className="flex bg-slate-100 p-1 rounded-2xl gap-1">
+      <div className="grid grid-cols-2 sm:grid-cols-4 bg-slate-100 p-1 rounded-2xl gap-1">
         <button
-          onClick={() => { setSubTab('browse'); setOrderConfirmed(null); }}
-          className={`flex-1 py-3 text-center text-[11px] font-black uppercase tracking-tight rounded-xl transition-all ${subTab === 'browse' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500'}`}
+          onClick={() => { setSubTab('browse'); setOrderConfirmed(null); setIsCheckingOut(false); }}
+          className={`py-2.5 px-2 text-center text-[11px] font-black tracking-tight rounded-xl transition-all ${subTab === 'browse' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500'}`}
         >
           💊 ঔষধ ও পণ্য
         </button>
         <button
-          onClick={() => { setSubTab('shops'); setOrderConfirmed(null); }}
-          className={`flex-1 py-3 text-center text-[11px] font-black uppercase tracking-tight rounded-xl transition-all ${subTab === 'shops' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500'}`}
+          onClick={() => { setSubTab('shops'); setOrderConfirmed(null); setIsCheckingOut(false); }}
+          className={`py-2.5 px-2 text-center text-[11px] font-black tracking-tight rounded-xl transition-all ${subTab === 'shops' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500'}`}
         >
-          🏪 ওষুধের দোকানসমূহ
+          🏪 ওষুধের দোকান ({shops.length})
         </button>
         <button
-          onClick={() => { setSubTab('register'); setOrderConfirmed(null); setRegisterSuccess(false); }}
-          className={`flex-1 py-3 text-center text-[11px] font-black uppercase tracking-tight rounded-xl transition-all ${subTab === 'register' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500'}`}
+          onClick={() => { setSubTab('my_shop'); setOrderConfirmed(null); setIsCheckingOut(false); }}
+          className={`py-2.5 px-2 text-center text-[11px] font-black tracking-tight rounded-xl transition-all ${subTab === 'my_shop' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500'}`}
+        >
+          ⚙️ আমার দোকান ও ৫%
+        </button>
+        <button
+          onClick={() => { setSubTab('register'); setOrderConfirmed(null); setIsCheckingOut(false); setRegisterSuccess(false); }}
+          className={`py-2.5 px-2 text-center text-[11px] font-black tracking-tight rounded-xl transition-all ${subTab === 'register' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500'}`}
         >
           ➕ দোকান নিবন্ধন
         </button>
@@ -793,8 +1092,125 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
             </div>
           )}
 
+          {/* Search Results Count Banner */}
+          {searchQuery.trim() !== '' && (localShopMedicines.length > 0 || filteredProducts.length > 0) && (
+            <div className="bg-emerald-50 border border-emerald-200 px-4 py-2.5 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-[11px] font-black text-emerald-900">
+              <span>🔍 "{searchQuery}" অনুসন্ধানে মোট {localShopMedicines.length + filteredProducts.length}টি পণ্য পাওয়া গেছে</span>
+              <span className="text-[10px] font-bold text-emerald-700">
+                (দোকানদারের যোগকৃত: {localShopMedicines.length}টি • মূল তালিকা: {filteredProducts.length}টি)
+              </span>
+            </div>
+          )}
+
+          {/* Local Registered Shop Medicines Section */}
+          {localShopMedicines.length > 0 && (
+            <div className="bg-gradient-to-br from-emerald-50 via-teal-50/60 to-white border-2 border-emerald-200 p-4 rounded-3xl space-y-3 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-black text-emerald-950 flex items-center gap-1.5">
+                    <Store size={15} className="text-emerald-600" />
+                    দোকানদারদের যোগকৃত সকল ঔষধ ও পণ্য ({localShopMedicines.length}টি)
+                  </h4>
+                  <p className="text-[10px] font-bold text-emerald-700">
+                    এখান থেকেই সরাসরি ওয়েবসাইটে অর্ডার করুন অথবা দোকানের লোকেশন ম্যাপ দেখুন
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('shops')}
+                  className="text-[10px] font-black text-white bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 rounded-xl shadow-xs transition-all"
+                >
+                  🏪 সব ঔষধের দোকান ({shops.length}) →
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {localShopMedicines.map(({ med, shop }) => (
+                  <div key={`${shop.id}_${med.id}`} className="bg-white p-3.5 rounded-2xl border border-emerald-100 hover:border-emerald-300 shadow-xs space-y-2.5 flex flex-col justify-between transition-all">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveStorefrontShopId(shop.id);
+                            setSelectedShopId(shop.id);
+                            setSubTab('shops');
+                          }}
+                          className="text-[9px] font-black bg-blue-50 text-blue-700 px-2 py-0.5 rounded-md hover:underline inline-flex items-center gap-1"
+                        >
+                          <Store size={10} /> {shop.shop_name}
+                        </button>
+                        <div className="flex items-center gap-1">
+                          {med.type && (
+                            <span className="text-[8px] font-black text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                              {med.type}
+                            </span>
+                          )}
+                          <a
+                            href={getShopMapUrl(shop)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[9px] font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md inline-flex items-center gap-0.5 hover:bg-emerald-100"
+                          >
+                            <MapPin size={9} /> ম্যাপ
+                          </a>
+                        </div>
+                      </div>
+                      <h5 className="text-xs font-black text-slate-900">{med.bnName || med.name}</h5>
+                      {med.bnName && med.name !== med.bnName && (
+                        <p className="text-[10px] text-slate-500 font-semibold">{med.name}</p>
+                      )}
+                      <p className="text-[10px] font-bold text-indigo-700">🧬 {med.generic} • 📦 {med.unit}</p>
+                      {(med.company || med.description) && (
+                        <p className="text-[9px] text-slate-500 font-medium line-clamp-2">
+                          {med.company ? `🏢 ${med.company}` : ''}{med.company && med.description ? ' — ' : ''}{med.description || ''}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 flex-wrap">
+                      <div>
+                        <span className="text-sm font-black text-slate-900">৳{med.price}</span>
+                        {med.originalPrice && med.originalPrice > med.price && (
+                          <span className="text-[9px] line-through text-slate-400 ml-1">৳{med.originalPrice}</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={med.inStock === false}
+                          onClick={() => {
+                            setSelectedShopId(shop.id);
+                            addToCart(toCartProduct(med, shop.shop_name));
+                          }}
+                          className="bg-slate-100 hover:bg-slate-200 disabled:bg-slate-200 text-slate-800 px-2.5 py-1.5 rounded-xl text-[10px] font-black inline-flex items-center gap-1"
+                        >
+                          <Plus size={11} /> {med.inStock === false ? 'স্টক নেই' : 'কার্টে'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={med.inStock === false}
+                          onClick={() => {
+                            setSelectedShopId(shop.id);
+                            addToCart(toCartProduct(med, shop.shop_name));
+                            if (!user) {
+                              onOpenAuth();
+                            } else {
+                              setIsCheckingOut(true);
+                            }
+                          }}
+                          className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white px-3 py-1.5 rounded-xl text-[10px] font-black inline-flex items-center gap-1 shadow-sm"
+                        >
+                          🛒 অর্ডার করুন
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Products Grid */}
-          {filteredProducts.length === 0 ? (
+          {filteredProducts.length === 0 && localShopMedicines.length === 0 ? (
             <div className="text-center py-10 px-4 bg-slate-50 rounded-3xl border border-dashed border-slate-300 space-y-3">
               <div className="text-3xl">🔍</div>
               <p className="text-sm font-black text-slate-700">কাঙ্ক্ষিত ঔষধ বা মেডিকেল এক্সেসরিজ তালিকায় পাওয়া যায়নি!</p>
@@ -824,7 +1240,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
                 </button>
               </div>
             </div>
-          ) : (
+          ) : filteredProducts.length === 0 ? null : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredProducts.map(prod => (
                 <div key={prod.id} className="bg-white p-4 border border-slate-100 rounded-3xl hover:shadow-xl transition-all space-y-2.5 flex flex-col justify-between">
@@ -967,8 +1383,8 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
         </div>
       )}
 
-      {/* 2. CHECKOUT STEP */}
-      {subTab === 'browse' && isCheckingOut && (
+      {/* 2. CHECKOUT STEP (works from Browse OR Storefront) */}
+      {isCheckingOut && !orderConfirmed && (
         <div className="bg-white border border-slate-100 p-6 rounded-[32px] shadow-xl space-y-6 animate-in slide-in-from-bottom-6">
           <div className="flex justify-between items-center border-b pb-4">
             <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
@@ -1216,8 +1632,8 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
             </div>
 
             {/* Shop Selection (Fulfillment) */}
-            <div className="space-y-1.5">
-              <label className="text-[10px] font-black text-slate-500 uppercase tracking-wide">যে দোকান থেকে ঔষধ সরবরাহ করতে চান (নিকটবর্তী দোকান)</label>
+            <div className="space-y-2">
+              <label className="text-[10px] font-black text-slate-500 uppercase tracking-wide">যে দোকান থেকে ঔষধ নিতে চান (দোকানের নাম্বারে সরাসরি অর্ডার ও ৫% কমিশন)</label>
               <select
                 required
                 value={selectedShopId}
@@ -1227,114 +1643,239 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
                 <option value="">দোকান নির্বাচন করুন</option>
                 {sortedShopsByProximity.map(shop => {
                   let proximityLabel = '';
-                  if (shop.proximityScore >= 200) proximityLabel = ' - আপনার ইউনিয়নে অবস্থিত 📍';
-                  else if (shop.proximityScore >= 50) proximityLabel = ' - আপনার উপজেলায় অবস্থিত 🏢';
-                  else if (shop.proximityScore >= 10) proximityLabel = ' - আপনার জেলায় অবস্থিত 🗺️';
+                  if (shop.proximityScore >= 200) proximityLabel = ' - আপনার ইউনিয়নে 📍';
+                  else if (shop.proximityScore >= 50) proximityLabel = ' - আপনার উপজেলায় 🏢';
+                  else if (shop.proximityScore >= 10) proximityLabel = ' - আপনার জেলায় 🗺️';
                   
                   return (
                     <option key={shop.id} value={shop.id}>
-                      {shop.shop_name} ({shop.district} - {shop.address}){proximityLabel} - {shop.phone}
+                      {shop.shop_name} ({shop.district}){proximityLabel} - {shop.phone}
                     </option>
                   );
                 })}
               </select>
+
+              {selectedShopObj && (
+                <div className="bg-blue-50/70 border border-blue-200 p-3.5 rounded-2xl space-y-2 text-[11px] font-bold text-slate-700">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-black text-blue-950 flex items-center gap-1.5">
+                      <Store size={13} className="text-blue-600" /> {selectedShopObj.shop_name}
+                    </span>
+                    <a
+                      href={getShopMapUrl(selectedShopObj)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="bg-white border border-blue-200 text-blue-700 px-2.5 py-1 rounded-lg text-[10px] font-black inline-flex items-center gap-1 hover:bg-blue-100"
+                    >
+                      <MapPin size={11} /> ম্যাপে লোকেশন দেখুন <ExternalLink size={9} />
+                    </a>
+                  </div>
+                  <p className="text-[10px] text-slate-600">{selectedShopObj.address}</p>
+                  <div className="flex flex-wrap items-center gap-3 text-[10px]">
+                    <span className="text-blue-700 font-black">📞 দোকানের নাম্বার: {selectedShopObj.phone}</span>
+                    {selectedShopObj.cod_enabled !== false && (
+                      <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-md font-black">💵 ক্যাশ অন ডেলিভারি চালু</span>
+                    )}
+                    <span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-md font-black">💰 ডেলিভারি চার্জ: ৳{activeDeliveryFee}</span>
+                  </div>
+                </div>
+              )}
+
               <p className="text-[9px] text-slate-400 font-bold leading-none mt-1">
                 * কোনো দোকান পাওয়া না গেলে প্রথমে 'দোকান নিবন্ধন' ট্যাব থেকে আপনার আশেপাশের ওষুধের দোকান যোগ করুন।
               </p>
             </div>
 
-            {/* Payment options */}
+            {/* Coupon Code / Shop 5% Commission Code */}
+            <div className="bg-gradient-to-r from-amber-50/80 via-pink-50/60 to-blue-50/60 border border-amber-200 p-4 rounded-2xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-black text-slate-800 flex items-center gap-1.5">
+                  <Tag size={13} className="text-amber-600" /> দোকানের কুপন / প্রোমো কোড (যদি থাকে)
+                </label>
+                {selectedShopObj?.coupon_code && !appliedCouponInfo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCheckoutCouponInput(selectedShopObj.coupon_code || '');
+                      handleApplyCheckoutCoupon(selectedShopObj.coupon_code || '');
+                    }}
+                    className="text-[10px] font-black bg-amber-200/80 hover:bg-amber-300 text-amber-950 px-2.5 py-1 rounded-lg transition-colors"
+                  >
+                    🎟️ {selectedShopObj.coupon_code} ব্যবহার করুন
+                  </button>
+                )}
+              </div>
+
+              {appliedCouponInfo ? (
+                <div className="bg-white border border-emerald-300 p-3 rounded-xl flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-black text-emerald-800">
+                      ✓ {appliedCouponInfo.code} ({appliedCouponInfo.discountPercent}% ছাড়)
+                    </p>
+                    <p className="text-[10px] text-slate-500 font-bold">{appliedCouponInfo.title}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRemoveCheckoutCoupon}
+                    className="text-[10px] font-black text-rose-600 bg-rose-50 px-2.5 py-1 rounded-lg"
+                  >
+                    ✕ বাতিল
+                  </button>
+                </div>
+              ) : (
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={checkoutCouponInput}
+                    onChange={e => { setCheckoutCouponInput(e.target.value.toUpperCase()); setCouponError(''); }}
+                    placeholder="দোকানের কুপন কোড লিখুন (যেমন: SHOP123)"
+                    className="flex-1 bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-mono font-black uppercase outline-none focus:border-amber-500 text-slate-800"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleApplyCheckoutCoupon()}
+                    className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-xs font-black shrink-0"
+                  >
+                    প্রয়োগ
+                  </button>
+                </div>
+              )}
+              {couponError && <p className="text-[11px] font-bold text-rose-600">{couponError}</p>}
+              {couponSuccess && <p className="text-[11px] font-bold text-emerald-700">{couponSuccess}</p>}
+            </div>
+
+            {/* Payment options (Cash on Delivery OR Direct Shop Mobile Payment) */}
             <div className="bg-slate-50 border p-5 rounded-2xl space-y-4">
               <h4 className="text-[11px] font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                 <CreditCard size={14} className="text-blue-600" />
-                পেমেন্ট গেটওয়ে (বিকাশ / নগদ)
+                পেমেন্ট মাধ্যম নির্বাচন করুন
               </h4>
 
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
-                  onClick={() => setPaymentMethod('bkash')}
-                  className={`py-3 rounded-xl border-2 transition-all flex items-center justify-center gap-2 ${paymentMethod === 'bkash' ? 'border-pink-500 bg-pink-50/80 text-pink-700 font-black shadow-sm' : 'border-slate-200 bg-white text-slate-600 font-bold'}`}
+                  onClick={() => setPaymentMode('cod')}
+                  className={`py-3 px-3 rounded-xl border-2 transition-all flex flex-col items-center justify-center gap-1 ${paymentMode === 'cod' ? 'border-emerald-600 bg-emerald-50 text-emerald-800 font-black shadow-sm' : 'border-slate-200 bg-white text-slate-600 font-bold'}`}
                 >
-                  <span className="text-lg">🌸</span> bKash (বিকাশ)
+                  <span className="text-base">💵 ক্যাশ অন ডেলিভারি</span>
+                  <span className="text-[9px] opacity-80">ওষুধ হাতে পেয়ে দোকানে পরিশোধ</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPaymentMethod('nagad')}
-                  className={`py-3 rounded-xl border-2 transition-all flex items-center justify-center gap-2 ${paymentMethod === 'nagad' ? 'border-orange-500 bg-orange-50/80 text-orange-700 font-black shadow-sm' : 'border-slate-200 bg-white text-slate-600 font-bold'}`}
+                  onClick={() => setPaymentMode('shop_mobile')}
+                  className={`py-3 px-3 rounded-xl border-2 transition-all flex flex-col items-center justify-center gap-1 ${paymentMode === 'shop_mobile' ? 'border-blue-600 bg-blue-50 text-blue-800 font-black shadow-sm' : 'border-slate-200 bg-white text-slate-600 font-bold'}`}
                 >
-                  <span className="text-lg">🍊</span> Nagad (নগদ)
+                  <span className="text-base">📱 মোবাইল পেমেন্ট</span>
+                  <span className="text-[9px] opacity-80">দোকানের বিকাশ / নগদ নাম্বারে</span>
                 </button>
               </div>
 
-              {/* Payment Instructions */}
-              <div className="bg-white border border-slate-200 p-4 rounded-xl space-y-3">
-                <p className="text-[11px] text-slate-800 font-bold">
-                  ১. নিচে প্রদর্শিত আমাদের অফিশিয়াল সেন্ড মানি নম্বরে সর্বমোট ৳{cartTotal + 50} টাকা Send Money করুন:
-                </p>
-
-                {/* Both Payment Numbers Displayed */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div className={`p-2.5 rounded-xl border transition-all ${paymentMethod === 'bkash' ? 'bg-pink-50 border-pink-300 ring-2 ring-pink-300/50' : 'bg-slate-50 border-slate-200'}`}>
-                    <div className="text-[10px] font-black text-pink-700 flex items-center justify-between">
-                      <span>🌸 বিকাশ (bKash) সেন্ড মানি:</span>
-                      <span className="text-[8px] bg-pink-600 text-white px-1.5 py-0.2 rounded font-black">Personal</span>
-                    </div>
-                    <div className="text-xs font-mono font-black text-slate-900 mt-1 select-all tracking-wider">
-                      01518395772
-                    </div>
-                  </div>
-
-                  <div className={`p-2.5 rounded-xl border transition-all ${paymentMethod === 'nagad' ? 'bg-orange-50 border-orange-300 ring-2 ring-orange-300/50' : 'bg-slate-50 border-slate-200'}`}>
-                    <div className="text-[10px] font-black text-orange-700 flex items-center justify-between">
-                      <span>🍊 নগদ (Nagad) সেন্ড মানি:</span>
-                      <span className="text-[8px] bg-orange-600 text-white px-1.5 py-0.2 rounded font-black">Personal</span>
-                    </div>
-                    <div className="text-xs font-mono font-black text-slate-900 mt-1 select-all tracking-wider">
-                      01846800973
-                    </div>
-                  </div>
-                </div>
-
-                <div className="p-2.5 bg-blue-50 border border-blue-100 rounded-xl space-y-1">
-                  <p className="text-[10px] text-blue-900 font-extrabold">
-                    নির্বাচিত মাধ্যম: <span className="underline font-black">{paymentMethod === 'bkash' ? 'বিকাশ (01518395772)' : 'নগদ (01846800973)'}</span>
+              {paymentMode === 'cod' ? (
+                <div className="bg-emerald-50 border border-emerald-200 p-4 rounded-xl space-y-2 text-xs">
+                  <p className="font-black text-emerald-900">
+                    ✓ সরাসরি {selectedShopObj?.shop_name || 'নির্বাচিত দোকানের'} নাম্বারে ({selectedShopObj?.phone || 'N/A'}) ক্যাশ অন ডেলিভারি অর্ডার!
                   </p>
-                  <p className="text-[10px] text-slate-600 font-bold">
-                    ২. টাকা সেন্ড মানি করার পর যে নাম্বার থেকে টাকা পাঠিয়েছেন এবং ট্রানজেকশন আইডি (TrxID) নিচে লিখে অর্ডার সম্পূর্ণ করুন।
+                  <p className="text-[11px] text-emerald-800 font-bold">
+                    কোনো অগ্রিম পেমেন্ট বা TrxID লাগবে না। ডেলিভারির সময় সর্বমোট ৳{grandTotalPayable} টাকা পরিশোধ করবেন।
                   </p>
                 </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('bkash')}
+                      className={`py-2.5 rounded-xl border-2 transition-all flex items-center justify-center gap-2 ${paymentMethod === 'bkash' ? 'border-pink-500 bg-pink-50/80 text-pink-700 font-black shadow-sm' : 'border-slate-200 bg-white text-slate-600 font-bold'}`}
+                    >
+                      <span>🌸</span> bKash (বিকাশ)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('nagad')}
+                      className={`py-2.5 rounded-xl border-2 transition-all flex items-center justify-center gap-2 ${paymentMethod === 'nagad' ? 'border-orange-500 bg-orange-50/80 text-orange-700 font-black shadow-sm' : 'border-slate-200 bg-white text-slate-600 font-bold'}`}
+                    >
+                      <span>🍊</span> Nagad (নগদ)
+                    </button>
+                  </div>
 
-                <div className="flex justify-between items-center text-[10px] sm:text-xs text-slate-600 font-bold pt-2 border-t">
-                  <span>ওষুধ ও পণ্য মূল্য: ৳{cartTotal}</span>
-                  <span>ডেলিভারি চার্জ: ৳৫০</span>
-                  <span className="text-slate-900 font-black">মোট বিল: ৳{cartTotal + 50}</span>
-                </div>
-              </div>
+                  {(() => {
+                    const shopBkashNum = selectedShopObj?.bkash_number || selectedShopObj?.phone || '01518395772';
+                    const shopNagadNum = selectedShopObj?.nagad_number || selectedShopObj?.phone || '01846800973';
+                    const isShopOwnNum = Boolean(selectedShopObj?.bkash_number || selectedShopObj?.nagad_number || selectedShopObj?.phone);
+                    return (
+                      <div className="bg-white border border-slate-200 p-4 rounded-xl space-y-3">
+                        <p className="text-[11px] text-slate-800 font-bold">
+                          ১. {isShopOwnNum ? `${selectedShopObj?.shop_name}-এর নিজস্ব নাম্বারে` : 'নিচের নাম্বারে'} সর্বমোট <strong className="text-blue-700">৳{grandTotalPayable}</strong> টাকা Send Money / Payment করুন:
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className={`p-2.5 rounded-xl border transition-all ${paymentMethod === 'bkash' ? 'bg-pink-50 border-pink-300 ring-2 ring-pink-300/50' : 'bg-slate-50 border-slate-200'}`}>
+                            <div className="text-[10px] font-black text-pink-700 flex items-center justify-between">
+                              <span>🌸 বিকাশ ({selectedShopObj?.shop_name || 'Personal'}):</span>
+                            </div>
+                            <div className="text-xs font-mono font-black text-slate-900 mt-1 select-all tracking-wider">
+                              {shopBkashNum}
+                            </div>
+                          </div>
 
-              {/* Transaction ID inputs */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                <div className="space-y-1">
-                  <label className="text-[9px] font-black text-slate-500 uppercase tracking-wide">যে নাম্বার থেকে টাকা পাঠিয়েছেন</label>
-                  <input
-                    type="tel"
-                    required
-                    value={senderNumber}
-                    onChange={e => setSenderNumber(e.target.value)}
-                    placeholder="০১৭XXXXXXXX"
-                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none focus:border-blue-500 text-slate-800"
-                  />
+                          <div className={`p-2.5 rounded-xl border transition-all ${paymentMethod === 'nagad' ? 'bg-orange-50 border-orange-300 ring-2 ring-orange-300/50' : 'bg-slate-50 border-slate-200'}`}>
+                            <div className="text-[10px] font-black text-orange-700 flex items-center justify-between">
+                              <span>🍊 নগদ ({selectedShopObj?.shop_name || 'Personal'}):</span>
+                            </div>
+                            <div className="text-xs font-mono font-black text-slate-900 mt-1 select-all tracking-wider">
+                              {shopNagadNum}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[9px] font-black text-slate-500 uppercase tracking-wide">যে নাম্বার থেকে টাকা পাঠিয়েছেন *</label>
+                      <input
+                        type="tel"
+                        required={paymentMode === 'shop_mobile'}
+                        value={senderNumber}
+                        onChange={e => setSenderNumber(e.target.value)}
+                        placeholder="০১৭XXXXXXXX"
+                        className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none focus:border-blue-500 text-slate-800"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[9px] font-black text-slate-500 uppercase tracking-wide">ট্রানজেকশন আইডি (TrxID) *</label>
+                      <input
+                        type="text"
+                        required={paymentMode === 'shop_mobile'}
+                        value={transactionId}
+                        onChange={e => setTransactionId(e.target.value.toUpperCase())}
+                        placeholder="E.g. XM98KSD13"
+                        className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-mono font-bold outline-none focus:border-blue-500 text-slate-800"
+                      />
+                    </div>
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <label className="text-[9px] font-black text-slate-500 uppercase tracking-wide">ট্রানজেকশন আইডি (TrxID)</label>
-                  <input
-                    type="text"
-                    required
-                    value={transactionId}
-                    onChange={e => setTransactionId(e.target.value)}
-                    placeholder="E.g. XM98KSD13"
-                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none focus:border-blue-500 text-slate-800"
-                  />
+              )}
+
+              {/* Totals Breakdown */}
+              <div className="bg-white border border-slate-200 p-3.5 rounded-xl space-y-1.5 text-[11px] font-bold text-slate-600">
+                <div className="flex justify-between">
+                  <span>পণ্য মূল্য:</span>
+                  <span>৳{cartTotal}</span>
+                </div>
+                {checkoutDiscountAmount > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>কুপন ছাড় ({appliedCouponInfo?.code}):</span>
+                    <span>-৳{checkoutDiscountAmount}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span>ডেলিভারি চার্জ:</span>
+                  <span>৳{activeDeliveryFee}</span>
+                </div>
+                <div className="flex justify-between text-sm font-black text-slate-900 pt-1.5 border-t border-slate-100">
+                  <span>সর্বমোট বিল:</span>
+                  <span className="text-blue-600">৳{grandTotalPayable}</span>
                 </div>
               </div>
             </div>
@@ -1344,7 +1885,11 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
               disabled={placingOrder}
               className="w-full bg-blue-600 hover:bg-blue-700 text-white py-4 rounded-2xl text-[11px] font-black uppercase tracking-widest shadow-xl shadow-blue-500/10 active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
             >
-              {placingOrder ? "অর্ডার সাবমিট হচ্ছে..." : `৳${cartTotal + 50} পেমেন্ট করে অর্ডার সম্পূর্ণ করুন`}
+              {placingOrder
+                ? "অর্ডার সাবমিট হচ্ছে..."
+                : paymentMode === 'cod'
+                  ? `💵 ৳${grandTotalPayable} ক্যাশ অন ডেলিভারিতে অর্ডার কনফার্ম করুন`
+                  : `৳${grandTotalPayable} পেমেন্ট করে অর্ডার সম্পূর্ণ করুন`}
             </button>
           </form>
         </div>
@@ -1352,14 +1897,16 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
 
       {/* 3. ORDER CONFIRMATION SCREEN */}
       {orderConfirmed && (
-        <div className="bg-white border border-slate-100 p-8 rounded-[32px] shadow-xl text-center space-y-6 animate-in zoom-in-95 duration-300">
+        <div className="bg-white border border-slate-100 p-6 sm:p-8 rounded-[32px] shadow-xl text-center space-y-5 animate-in zoom-in-95 duration-300">
           <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center text-emerald-500 mx-auto border-2 border-emerald-100">
             <CheckCircle2 size={36} />
           </div>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <h3 className="text-lg font-black text-slate-800 uppercase tracking-wide">অর্ডারটি সফলভাবে সাবমিট হয়েছে!</h3>
             <p className="text-[11px] text-slate-500 font-bold max-w-sm mx-auto leading-relaxed">
-              পেমেন্ট যাচাইয়ের পর আপনার অর্ডারটি প্রসেস করা হবে এবং দ্রুততম সময়ে আপনার ঠিকানায় ডেলিভারি করা হবে।
+              {confirmedOrderRecord?.shop
+                ? `আপনার অর্ডারটি "${confirmedOrderRecord.shop.shop_name}" দোকানে পাঠানো হয়েছে। নিচের বাটনে চাপ দিয়ে সরাসরি দোকানদারের WhatsApp নাম্বারেও অর্ডার কপি পাঠাতে পারেন।`
+                : 'আপনার অর্ডারটি প্রসেস করা হচ্ছে এবং দ্রুততম সময়ে ডেলিভারি করা হবে।'}
             </p>
           </div>
 
@@ -1368,22 +1915,311 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
               <span>অর্ডার আইডি (Order ID):</span>
               <span className="font-black text-blue-600 tracking-wider font-mono">{orderConfirmed}</span>
             </div>
-            <p className="text-[10px] text-slate-500 font-bold leading-normal pt-1">
-              যেকোনো প্রয়োজনে আমাদের হটলাইন নাম্বারে অর্ডার আইডিটি উল্লেখ করে যোগাযোগ করতে পারেন। হটলাইন: ০১৩৫২৬৬৯১০০
+            {confirmedOrderRecord?.shop && (
+              <div className="space-y-1 text-[11px] font-bold text-slate-700">
+                <p>🏪 দোকান: <strong className="text-slate-900">{confirmedOrderRecord.shop.shop_name}</strong></p>
+                <p>📞 দোকানের নাম্বার: <a href={`tel:${confirmedOrderRecord.shop.phone}`} className="text-blue-600 underline">{confirmedOrderRecord.shop.phone}</a></p>
+                <a
+                  href={getShopMapUrl(confirmedOrderRecord.shop)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-emerald-700 hover:underline font-black pt-0.5"
+                >
+                  <MapPin size={12} /> ম্যাপে দোকানের লোকেশন দেখুন <ExternalLink size={10} />
+                </a>
+              </div>
+            )}
+            <p className="text-[10px] text-slate-500 font-bold leading-normal pt-1 border-t">
+              সহায়তা হটলাইন: ০১৩৫২৬৬৯১০০
             </p>
           </div>
 
-          <button
-            onClick={() => { setOrderConfirmed(null); setSubTab('browse'); }}
-            className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3.5 rounded-2xl text-[10px] font-black uppercase tracking-widest shadow-xl shadow-blue-500/10 active:scale-95 transition-all"
-          >
-            নতুন ঔষধ কিনুন
-          </button>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+            {confirmedOrderRecord?.shop && (
+              <a
+                href={buildWhatsAppHref(
+                  confirmedOrderRecord.shop.whatsapp_number || confirmedOrderRecord.shop.phone,
+                  buildOrderWhatsAppMessage(confirmedOrderRecord.order, undefined, 'clinic_confirmation'),
+                  true
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-2xl text-xs font-black inline-flex items-center gap-2 shadow-lg active:scale-95 transition-all"
+              >
+                <MessageSquare size={15} /> দোকানদারের WhatsApp-এ অর্ডার পাঠান ({confirmedOrderRecord.shop.phone})
+              </a>
+            )}
+            <button
+              onClick={() => { setOrderConfirmed(null); setConfirmedOrderRecord(null); setSubTab('browse'); }}
+              className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3.5 rounded-2xl text-[10px] font-black uppercase tracking-widest shadow-xl shadow-blue-500/10 active:scale-95 transition-all"
+            >
+              নতুন ঔষধ কিনুন
+            </button>
+          </div>
         </div>
       )}
 
-      {/* 4. SHOPS LIST TAB */}
-      {subTab === 'shops' && (
+      {/* 4. SHOPS LIST TAB & INDIVIDUAL SHOP STOREFRONT */}
+      {subTab === 'shops' && !isCheckingOut && !orderConfirmed && (
+        activeStorefrontShop ? (
+          (() => {
+            const theme = getShopTheme(activeStorefrontShop.theme_color);
+            const customMeds: PharmacyProductItem[] = Array.isArray(activeStorefrontShop.medicines)
+              ? activeStorefrontShop.medicines
+              : [];
+            const q = storefrontSearch.trim().toLowerCase();
+            const filteredCustomMeds = customMeds.filter(
+              m =>
+                !q ||
+                m.name.toLowerCase().includes(q) ||
+                (m.bnName && m.bnName.toLowerCase().includes(q)) ||
+                m.generic.toLowerCase().includes(q) ||
+                m.unit.toLowerCase().includes(q)
+            );
+            const filteredMasterMeds = ALL_MEDICINES_DATA.filter(
+              m =>
+                !q ||
+                m.name.toLowerCase().includes(q) ||
+                m.bnName.toLowerCase().includes(q) ||
+                (m.generic && m.generic.toLowerCase().includes(q))
+            ).slice(0, q ? 24 : 8);
+
+            return (
+              <div className="space-y-5 animate-in fade-in duration-300">
+                <button
+                  type="button"
+                  onClick={() => { setActiveStorefrontShopId(null); setStorefrontSearch(''); }}
+                  className="inline-flex items-center gap-1.5 text-xs font-black text-slate-600 hover:text-blue-600 bg-slate-100 hover:bg-blue-50 px-3.5 py-2 rounded-xl transition-colors"
+                >
+                  <ArrowLeft size={14} /> সকল দোকানের তালিকায় ফিরে যান
+                </button>
+
+                {/* Customized Shop Header Banner */}
+                <div className={`bg-gradient-to-br ${theme.gradient} text-white p-6 rounded-[32px] shadow-xl space-y-4`}>
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="bg-white/20 px-2.5 py-0.5 rounded-full text-[10px] font-black">
+                          🏪 নিবন্ধিত ফার্মেসি স্টোর
+                        </span>
+                        {activeStorefrontShop.cod_enabled !== false && (
+                          <span className="bg-emerald-400/25 border border-emerald-200/40 px-2.5 py-0.5 rounded-full text-[10px] font-black">
+                            💵 ক্যাশ অন ডেলিভারি
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-xl font-black tracking-tight">{activeStorefrontShop.shop_name}</h3>
+                      {activeStorefrontShop.tagline && (
+                        <p className="text-xs text-white/90 font-bold">{activeStorefrontShop.tagline}</p>
+                      )}
+                      {activeStorefrontShop.banner_note && (
+                        <p className="text-[11px] bg-white/15 border border-white/20 px-3 py-1.5 rounded-xl font-bold inline-block">
+                          📢 {activeStorefrontShop.banner_note}
+                        </p>
+                      )}
+                    </div>
+
+                    {activeStorefrontShop.coupon_code && (
+                      <div className="bg-white/15 backdrop-blur-sm border border-white/25 p-3 rounded-2xl text-center shrink-0 space-y-1">
+                        <p className="text-[9px] font-black uppercase text-white/80">দোকানের কুপন কোড</p>
+                        <p className="text-sm font-mono font-black tracking-wider text-amber-300">
+                          {activeStorefrontShop.coupon_code}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCheckoutCouponInput(activeStorefrontShop.coupon_code || '');
+                            handleApplyCheckoutCoupon(activeStorefrontShop.coupon_code || '');
+                          }}
+                          className="bg-amber-400 hover:bg-amber-300 text-slate-900 text-[10px] font-black px-2.5 py-1 rounded-lg w-full"
+                        >
+                          🎟️ কুপন অ্যাপ্লাই করুন
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Clickable Location & Direct Numbers */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-3 border-t border-white/20 text-xs font-bold">
+                    <a
+                      href={getShopMapUrl(activeStorefrontShop)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="bg-white/15 hover:bg-white/25 p-2.5 rounded-xl flex items-start justify-between gap-2 transition-colors"
+                    >
+                      <span className="flex items-start gap-1.5">
+                        <MapPin size={14} className="shrink-0 mt-0.5 text-amber-300" />
+                        <span className="text-[11px] leading-snug">{activeStorefrontShop.address}</span>
+                      </span>
+                      <span className="bg-white text-slate-900 px-2 py-0.5 rounded-lg text-[9px] font-black shrink-0 inline-flex items-center gap-0.5">
+                        ম্যাপ <ExternalLink size={9} />
+                      </span>
+                    </a>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={`tel:${activeStorefrontShop.phone}`}
+                        className="flex-1 bg-white/15 hover:bg-white/25 p-2.5 rounded-xl inline-flex items-center justify-center gap-1.5 text-[11px] font-black"
+                      >
+                        <Phone size={13} /> {activeStorefrontShop.phone}
+                      </a>
+                      <a
+                        href={buildWhatsAppHref(
+                          activeStorefrontShop.whatsapp_number || activeStorefrontShop.phone,
+                          `আসসালামু আলাইকুম, আমি ${activeStorefrontShop.shop_name} থেকে ঔষধ অর্ডার করতে চাই।`
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 bg-emerald-500 hover:bg-emerald-600 p-2.5 rounded-xl inline-flex items-center justify-center gap-1.5 text-[11px] font-black shadow-sm"
+                      >
+                        <MessageSquare size={13} /> WhatsApp
+                      </a>
+                      <a
+                        href={getShopDirectionsUrl(activeStorefrontShop)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full bg-white text-slate-900 hover:bg-blue-50 py-2 px-3 rounded-xl inline-flex items-center justify-center gap-1.5 text-[11px] font-black"
+                      >
+                        <Navigation size={12} /> গুগল ম্যাপে সরাসরি দোকানে যাওয়ার রাস্তা দেখুন
+                      </a>
+                    </div>
+                  </div>
+
+                  {activeStorefrontShop.opening_hours && (
+                    <p className="text-[10px] font-bold text-white/85 flex items-center gap-1">
+                      <Clock size={11} /> খোলা: {activeStorefrontShop.opening_hours} • ডেলিভারি চার্জ: ৳{activeStorefrontShop.delivery_fee ?? 30}
+                    </p>
+                  )}
+                </div>
+
+                {/* Search Inside Shop */}
+                <div className="relative">
+                  <Search size={16} className="absolute left-4 top-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={storefrontSearch}
+                    onChange={e => setStorefrontSearch(e.target.value)}
+                    placeholder={`${activeStorefrontShop.shop_name} এর ঔষধ, জেনেরিক বা এক্সেসরিজ খুঁজুন...`}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-2xl py-3 pl-10 pr-4 text-xs font-bold outline-none focus:border-blue-500 text-slate-800"
+                  />
+                </div>
+
+                {/* Shop Owner's Self-Managed Medicines */}
+                <div className="space-y-3">
+                  <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                    <Pill size={14} className="text-blue-600" />
+                    দোকানের নিজস্ব ঔষধ ও পণ্যের তালিকা ({filteredCustomMeds.length})
+                  </h4>
+
+                  {filteredCustomMeds.length === 0 ? (
+                    <div className="bg-slate-50 border border-dashed border-slate-200 p-6 rounded-2xl text-center text-xs font-bold text-slate-400">
+                      এই দোকানে এখনো নিজস্ব ঔষধ যোগ করা হয়নি, তবে নিচের ওয়েবসাইটের সকল ঔষধ ও মেডিকেল এক্সেসরিজ এই দোকান থেকে অর্ডার করা যাবে।
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {filteredCustomMeds.map(med => (
+                        <div key={med.id} className="bg-white border border-slate-100 p-4 rounded-2xl shadow-sm space-y-2 flex flex-col justify-between">
+                          <div className="space-y-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className={`text-[9px] font-black px-2 py-0.5 rounded-md ${med.category === 'equipment' ? 'bg-purple-50 text-purple-700' : 'bg-blue-50 text-blue-700'}`}>
+                                  {med.category === 'equipment' ? '🩺 এক্সেসরিজ' : '💊 ঔষধ'}
+                                </span>
+                                <h5 className="text-sm font-black text-slate-900 mt-1">{med.bnName || med.name}</h5>
+                              </div>
+                              <span className={`text-[9px] font-black px-2 py-0.5 rounded-full ${med.inStock !== false ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                                {med.inStock !== false ? 'স্টকে আছে' : 'স্টক শেষ'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-bold text-indigo-700">🧬 জেনেরিক: {med.generic}</p>
+                            <p className="text-[11px] font-bold text-slate-500">
+                              📦 প্যাকেট: {med.unit} {med.company ? `• 🏭 ${med.company}` : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                            <div>
+                              <span className="text-base font-black text-emerald-600">৳{med.price}</span>
+                              {med.originalPrice && med.originalPrice > med.price && (
+                                <span className="text-[10px] line-through text-slate-400 ml-1">৳{med.originalPrice}</span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={med.inStock === false}
+                              onClick={() => {
+                                setSelectedShopId(activeStorefrontShop.id);
+                                addToCart(toCartProduct(med, activeStorefrontShop.shop_name));
+                              }}
+                              className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white px-3.5 py-2 rounded-xl text-[10px] font-black inline-flex items-center gap-1 shadow-sm"
+                            >
+                              <Plus size={12} /> {med.inStock === false ? 'স্টক নেই' : 'কার্টে যোগ করুন'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Also Order Any Website Medicine / Medical Accessory Through This Shop */}
+                <div className="space-y-3 pt-2 border-t border-slate-100">
+                  <h4 className="text-xs font-black text-slate-700 uppercase tracking-wider">
+                    💊 ওয়েবসাইটের অন্যান্য ঔষধ ও মেডিকেল এক্সেসরিজ ({activeStorefrontShop.shop_name} থেকে অর্ডারযোগ্য)
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {filteredMasterMeds.map(prod => (
+                      <div key={prod.id} className="bg-white border border-slate-100 p-3.5 rounded-2xl flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-slate-900 truncate">{prod.bnName}</p>
+                          <p className="text-[10px] font-bold text-slate-500 truncate">
+                            {prod.generic} • {prod.unit}
+                          </p>
+                          <p className="text-xs font-black text-blue-600 mt-1">৳{prod.price}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedShopId(activeStorefrontShop.id);
+                            addToCart(prod);
+                          }}
+                          className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-xl text-[10px] font-black shrink-0 inline-flex items-center gap-1"
+                        >
+                          <Plus size={11} /> অর্ডার কার্ট
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Floating Cart Inside Shop Storefront */}
+                {cart.length > 0 && (
+                  <div className="bg-slate-900 text-white p-5 rounded-[28px] shadow-2xl space-y-3 sticky bottom-3 z-20">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-[10px] text-emerald-300 font-black">🏪 {activeStorefrontShop.shop_name} • {cart.reduce((a, b) => a + b.quantity, 0)}টি আইটেম</p>
+                        <p className="text-base font-black">মোট: ৳{cartTotal}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!user) {
+                            onOpenAuth();
+                          } else {
+                            setSelectedShopId(activeStorefrontShop.id);
+                            setIsCheckingOut(true);
+                          }
+                        }}
+                        className="bg-emerald-500 hover:bg-emerald-600 text-white px-5 py-3 rounded-2xl text-xs font-black inline-flex items-center gap-1.5 shadow-lg"
+                      >
+                        অর্ডার সম্পন্ন করুন <ChevronRight size={14} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()
+        ) : (
         <div className="space-y-6 animate-in fade-in-50 duration-300">
           <div className="bg-gradient-to-br from-indigo-50/50 to-blue-50/50 border border-blue-100 p-5 rounded-3xl space-y-3">
             <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
@@ -1397,6 +2233,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
                 onChange={e => setSelectedDistrict(e.target.value)}
                 className="w-full bg-white border border-slate-200 rounded-xl py-2.5 px-3.5 text-xs font-bold outline-none text-slate-800 focus:border-blue-500"
               >
+                <option value="ALL">সকল জেলা (All Districts)</option>
                 {DISTRICTS.map(d => (
                   <option key={d.id} value={d.id}>{d.name} ({d.nameEn})</option>
                 ))}
@@ -1420,45 +2257,100 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {sortedShopsByDirectoryProximity.map(shop => (
-                <div key={shop.id} className="bg-white p-5 border border-slate-100/80 rounded-3xl hover:shadow-lg transition-all space-y-3 relative overflow-hidden">
-                  <div className="absolute top-0 right-0 w-20 h-20 bg-blue-50 rounded-full -mr-6 -mt-6 -z-10 flex items-center justify-center opacity-40">
-                    <Store size={24} className="text-blue-600 mr-2 mt-2" />
-                  </div>
+              {sortedShopsByDirectoryProximity.map(shop => {
+                const theme = getShopTheme(shop.theme_color);
+                const customMedCount = Array.isArray(shop.medicines) ? shop.medicines.length : 0;
+                const mapHref = getShopMapUrl(shop);
 
-                  <div className="space-y-1.5">
+                return (
+                <div key={shop.id} className="bg-white border border-slate-100/90 rounded-3xl hover:shadow-lg transition-all overflow-hidden flex flex-col justify-between">
+                  {/* Top Theme Strip */}
+                  <div className={`bg-gradient-to-r ${theme.gradient} text-white px-5 py-3.5 space-y-1`}>
                     <div className="flex items-start justify-between gap-2 flex-wrap">
-                      <h4 className="text-xs font-black text-slate-800 uppercase tracking-tight leading-snug">{shop.shop_name}</h4>
+                      <h4 className="text-sm font-black tracking-tight leading-snug">{shop.shop_name}</h4>
                       {shop.proximityScore >= 200 ? (
-                        <span className="text-[8px] bg-emerald-500 text-white font-black px-2 py-0.5 rounded-full uppercase tracking-wider flex items-center gap-0.5 shadow-sm">
-                          📍 ইউনিয়ন (কাছেই অবস্থিত)
+                        <span className="text-[8px] bg-white/25 text-white font-black px-2 py-0.5 rounded-full">
+                          📍 ইউনিয়ন (কাছেই)
                         </span>
                       ) : shop.proximityScore >= 50 ? (
-                        <span className="text-[8px] bg-blue-500 text-white font-black px-2 py-0.5 rounded-full uppercase tracking-wider flex items-center gap-0.5 shadow-sm">
+                        <span className="text-[8px] bg-white/25 text-white font-black px-2 py-0.5 rounded-full">
                           🏢 আপনার উপজেলা
                         </span>
                       ) : shop.proximityScore >= 10 ? (
-                        <span className="text-[8px] bg-indigo-500 text-white font-black px-2 py-0.5 rounded-full uppercase tracking-wider flex items-center gap-0.5 shadow-sm">
+                        <span className="text-[8px] bg-white/25 text-white font-black px-2 py-0.5 rounded-full">
                           🗺️ আপনার জেলা
                         </span>
                       ) : null}
                     </div>
-                    <p className="text-[9px] font-black text-blue-600 uppercase tracking-wider">{shop.district} বিভাগ/এলাকা</p>
+                    {shop.tagline && <p className="text-[10px] text-white/90 font-bold">{shop.tagline}</p>}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[9px] font-black">
+                      <span className="bg-white/20 px-2 py-0.5 rounded-md">{shop.district}</span>
+                      <span className="bg-white/20 px-2 py-0.5 rounded-md">💊 {customMedCount}টি নিজস্ব পণ্য</span>
+                      {shop.coupon_code && (
+                        <span className="bg-amber-400 text-slate-900 px-2 py-0.5 rounded-md">🎟️ {shop.coupon_code}</span>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-50 space-y-2">
-                    <p className="text-[10px] text-slate-500 font-bold flex items-start gap-1.5">
-                      <MapPin size={12} className="text-slate-400 mt-0.5 shrink-0" />
-                      <span>{shop.address}</span>
-                    </p>
-                    <a 
-                      href={`tel:${shop.phone}`}
-                      className="text-[10px] text-blue-600 font-black flex items-center gap-1.5 hover:underline"
+                  <div className="p-5 space-y-3">
+                  {/* Clickable Location Link (Opens Google Maps directly) */}
+                  <div className="space-y-2">
+                    <a
+                      href={mapHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="group flex items-start justify-between gap-2 p-2.5 rounded-xl bg-blue-50/70 hover:bg-blue-100/80 border border-blue-100 transition-colors"
+                      title="ম্যাপে দোকানটি দেখতে ক্লিক করুন"
                     >
-                      <Phone size={12} className="text-blue-500 shrink-0" />
-                      <span>{shop.phone}</span>
+                      <span className="text-[10.5px] text-slate-700 font-bold flex items-start gap-1.5">
+                        <MapPin size={13} className="text-blue-600 mt-0.5 shrink-0" />
+                        <span className="group-hover:text-blue-800">{shop.address}</span>
+                      </span>
+                      <span className="bg-blue-600 text-white text-[9px] font-black px-2 py-1 rounded-lg shrink-0 inline-flex items-center gap-0.5 shadow-xs">
+                        ম্যাপ <ExternalLink size={9} />
+                      </span>
                     </a>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <a 
+                        href={`tel:${shop.phone}`}
+                        className="text-[11px] text-blue-600 font-black flex items-center gap-1 hover:underline"
+                      >
+                        <Phone size={12} className="text-blue-500 shrink-0" />
+                        <span>{shop.phone}</span>
+                      </a>
+                      <div className="flex items-center gap-1.5">
+                        {shop.cod_enabled !== false && (
+                          <span className="text-[9px] font-black bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md border border-emerald-200">
+                            💵 COD
+                          </span>
+                        )}
+                        <a
+                          href={buildWhatsAppHref(
+                            shop.whatsapp_number || shop.phone,
+                            `আসসালামু আলাইকুম, আমি ${shop.shop_name} থেকে ঔষধ নিতে চাই।`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[9px] font-black bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                        >
+                          <MessageSquare size={10} /> WhatsApp
+                        </a>
+                      </div>
+                    </div>
                   </div>
+
+                  {/* Visit Shop Storefront CTA */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveStorefrontShopId(shop.id);
+                      setSelectedShopId(shop.id);
+                    }}
+                    className={`w-full py-2.5 rounded-xl text-white text-xs font-black bg-gradient-to-r ${theme.gradient} hover:opacity-95 shadow-md active:scale-95 transition-all flex items-center justify-center gap-1.5`}
+                  >
+                    <ShoppingBag size={13} /> দোকানের ঔষধ দেখুন ও সরাসরি অর্ডার করুন
+                  </button>
 
                   {/* Review Summaries */}
                   {(() => {
@@ -1647,15 +2539,36 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
                       </div>
                     );
                   })()}
+                  </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
+        )
       )}
 
-      {/* 5. SHOP REGISTER TAB */}
-      {subTab === 'register' && (
+      {/* 5. SHOP OWNER CUSTOMIZATION, CATALOG CRUD & 5% COMMISSION PORTAL */}
+      {subTab === 'my_shop' && !isCheckingOut && !orderConfirmed && (
+        <PharmacyOwnerPanel
+          user={user}
+          profile={profile}
+          db={db}
+          shops={shops}
+          onRefreshShops={fetchShops}
+          onOpenAuth={onOpenAuth}
+          onGoToRegister={() => setSubTab('register')}
+          onPreviewStorefront={(shopId) => {
+            setActiveStorefrontShopId(shopId);
+            setSelectedShopId(shopId);
+            setSubTab('shops');
+          }}
+        />
+      )}
+
+      {/* 6. SHOP REGISTER TAB */}
+      {subTab === 'register' && !isCheckingOut && !orderConfirmed && (
         <div className="bg-white border border-slate-100 p-6 rounded-[32px] shadow-xl space-y-6 animate-in slide-in-from-bottom-6">
           <div className="space-y-1.5 border-b pb-4">
             <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
@@ -1663,7 +2576,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
               ওষুধের দোকান/ফার্মেসি নিবন্ধন করুন
             </h3>
             <p className="text-[10px] text-slate-400 font-bold leading-normal">
-              আপনার ফার্মেসি/মেডিকেল স্টোরটি অ্যাপের ডিরেক্টরিতে যোগ করুন যেন সাধারণ রোগীরা সহজে আপনার ভান্ডার থেকে ঔষধ অর্ডার করতে পারে।
+              নিবন্ধনের পর আপনি দোকান নিজের মতো সাজাতে পারবেন, ঔষধের নাম/জেনেরিক/দাম/প্যাকেট সাইজ যুক্ত-এডিট-ডিলিট করতে পারবেন এবং প্রতি পণ্যে ৫% কমিশন পাবেন।
             </p>
           </div>
 
@@ -1674,20 +2587,26 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
               </div>
               <div className="space-y-1">
                 <p className="text-xs font-black text-slate-800">দোকানটি সফলভাবে নিবন্ধিত হয়েছে!</p>
-                <p className="text-[10px] text-slate-500 font-bold">এখন সকল ব্যবহারকারী 'ওষুধের দোকানসমূহ' ট্যাবে আপনার দোকানটি দেখতে পাবেন।</p>
+                <p className="text-[10px] text-slate-500 font-bold">এখন 'আমার দোকান ও ৫%' ট্যাব থেকে আপনার দোকান সাজান এবং ঔষধের তালিকা যুক্ত করুন।</p>
               </div>
-              <div className="flex justify-center gap-3 pt-2">
+              <div className="flex flex-wrap justify-center gap-3 pt-2">
                 <button
-                  onClick={() => setRegisterSuccess(false)}
-                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-wider transition-all"
+                  onClick={() => { setRegisterSuccess(false); setSubTab('my_shop'); }}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all shadow-md"
                 >
-                  অন্য দোকান যোগ করুন
+                  ⚙️ দোকান সাজান ও ঔষধ যোগ করুন
                 </button>
                 <button
-                  onClick={() => setSubTab('shops')}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-wider transition-all"
+                  onClick={() => { setRegisterSuccess(false); setSubTab('shops'); }}
+                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all"
                 >
                   দোকান লিস্ট দেখুন
+                </button>
+                <button
+                  onClick={() => setRegisterSuccess(false)}
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all"
+                >
+                  অন্য দোকান যোগ করুন
                 </button>
               </div>
             </div>
@@ -1867,6 +2786,115 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
                   placeholder="যেমন: চৌরঙ্গী মোড় (হাসপাতাল সড়ক সংলগ্ন) বা সোনারায় বাজার"
                   className="w-full bg-slate-50 border border-slate-200/60 rounded-xl py-2.5 px-3.5 text-xs font-bold outline-none focus:border-blue-500 focus:bg-white transition-all text-slate-800"
                 />
+              </div>
+
+              {/* Extra Shop Payment, Coupon, Theme & Map Location Fields */}
+              <div className="bg-slate-50 border border-slate-200/80 p-4 rounded-2xl space-y-3">
+                <p className="text-[10px] font-black text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                  <Palette size={13} className="text-blue-600" /> দোকানের পেমেন্ট, কুপন (৫% কমিশন) ও ম্যাপ লোকেশন (ঐচ্ছিক)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    value={shopTagline}
+                    onChange={e => setShopTagline(e.target.value)}
+                    placeholder="দোকানের স্লোগান (যেমন: বিশ্বস্ত ঔষধের ভান্ডার)"
+                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none text-slate-800"
+                  />
+                  <input
+                    type="text"
+                    value={shopCouponCode}
+                    onChange={e => setShopCouponCode(e.target.value.toUpperCase().replace(/\s+/g, ''))}
+                    placeholder="নিজস্ব কুপন কোড (ফাঁকা রাখলে অটো তৈরি হবে)"
+                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-mono font-black uppercase outline-none text-slate-800"
+                  />
+                  <input
+                    type="tel"
+                    value={shopBkash}
+                    onChange={e => setShopBkash(e.target.value)}
+                    placeholder="নিজস্ব বিকাশ নাম্বার (যদি থাকে)"
+                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none text-slate-800"
+                  />
+                  <input
+                    type="tel"
+                    value={shopNagad}
+                    onChange={e => setShopNagad(e.target.value)}
+                    placeholder="নিজস্ব নগদ নাম্বার (যদি থাকে)"
+                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none text-slate-800"
+                  />
+                  <input
+                    type="tel"
+                    value={shopWhatsapp}
+                    onChange={e => setShopWhatsapp(e.target.value)}
+                    placeholder="WhatsApp নাম্বার (ফাঁকা রাখলে মূল নাম্বার)"
+                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none text-slate-800"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={shopDeliveryFee}
+                    onChange={e => setShopDeliveryFee(e.target.value)}
+                    placeholder="ডেলিভারি চার্জ (৳৩০)"
+                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none text-slate-800"
+                  />
+                </div>
+
+                {/* Theme color mini picker */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-black text-slate-600 mr-1">দোকানের থিম:</span>
+                  {Object.values(SHOP_THEMES).map(t => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setShopThemeColor(t.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition-all ${
+                        shopThemeColor === t.id ? 'border-slate-900 bg-white shadow-sm' : 'border-slate-200 bg-slate-100 opacity-75'
+                      }`}
+                    >
+                      <span className={`inline-block w-2.5 h-2.5 rounded-full bg-gradient-to-r ${t.gradient} mr-1 align-middle`} />
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-2 text-xs font-black text-emerald-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={shopCodEnabled}
+                    onChange={e => setShopCodEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  💵 ক্যাশ অন ডেলিভারি (হাতে পেয়ে টাকা) চালু রাখুন
+                </label>
+
+                {/* Map location */}
+                <div className="bg-blue-50/70 border border-blue-200 p-3 rounded-xl space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-black text-blue-900 flex items-center gap-1">
+                      <MapPin size={12} /> দোকানের ম্যাপ লোকেশন পিন করুন
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleDetectRegistrationGps}
+                      disabled={detectingRegGps}
+                      className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 rounded-lg text-[10px] font-black inline-flex items-center gap-1"
+                    >
+                      <Navigation size={11} /> {detectingRegGps ? 'লোকেশন নেওয়া হচ্ছে...' : '📍 বর্তমান GPS লোকেশন নিন'}
+                    </button>
+                  </div>
+                  <input
+                    type="url"
+                    value={shopMapUrl}
+                    onChange={e => setShopMapUrl(e.target.value)}
+                    placeholder="Google Maps শেয়ার লিংক দিন (অথবা উপরের GPS বাটনে চাপুন)"
+                    className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold outline-none text-slate-800"
+                  />
+                  {(shopLatitude || shopLongitude) && (
+                    <p className="text-[10px] font-mono font-bold text-emerald-700">
+                      ✓ GPS সংযুক্ত: {shopLatitude}, {shopLongitude}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <button

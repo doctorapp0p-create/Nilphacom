@@ -149,7 +149,7 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow read, list: if isSignedIn();
       allow create: if isSignedIn();
-      allow update: if isAdmin() || isEmployee();
+      allow update: if isAdmin() || isEmployee() || (isSignedIn() && resource.data.commission_shop_owner_id == request.auth.uid);
       allow delete: if isAdmin();
     }
 
