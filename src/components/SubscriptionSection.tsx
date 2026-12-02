@@ -15,6 +15,11 @@ import {
   Profile, Subscription, SubscriptionPlan, 
   SubscriptionPlanType, UserRole 
 } from '../../types';
+import {
+  creditSubscriptionCommissionToStaff,
+  resolveEmployeeProfile,
+  STAFF_SUBSCRIPTION_COMMISSION_BDT
+} from '../services/staffCommissionService';
 
 export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
   {
@@ -75,13 +80,17 @@ interface SubscriptionSectionProps {
   isAdmin?: boolean;
   whatsappNumber?: string;
   onOpenAuth?: () => void;
+  profiles?: Profile[];
+  onRefreshData?: () => Promise<void>;
 }
 
 export const SubscriptionSection: React.FC<SubscriptionSectionProps> = ({
   profile,
   isAdmin = false,
   whatsappNumber = '8801352669100',
-  onOpenAuth
+  onOpenAuth,
+  profiles = [],
+  onRefreshData
 }) => {
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [userSubscription, setUserSubscription] = useState<Subscription | null>(null);
@@ -100,6 +109,10 @@ export const SubscriptionSection: React.FC<SubscriptionSectionProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<'bkash' | 'nagad' | 'rocket'>('bkash');
   const [senderPhone, setSenderPhone] = useState<string>(profile?.phone || '');
   const [trxId, setTrxId] = useState<string>('');
+  const [referralCodeInput, setReferralCodeInput] = useState<string>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('prefilled_referral_code') || '' : '';
+    return (profile?.referred_by_code || (profile?.role === UserRole.EMPLOYEE ? profile.referral_code : '') || saved || '').toUpperCase();
+  });
   const [formError, setFormError] = useState<string>('');
 
   // Admin filter & action state
@@ -126,6 +139,10 @@ export const SubscriptionSection: React.FC<SubscriptionSectionProps> = ({
     if (profile?.phone && !formPhone) {
       setFormPhone(profile.phone);
       if (!senderPhone) setSenderPhone(profile.phone);
+    }
+    if (!referralCodeInput) {
+      const code = profile?.referred_by_code || (profile?.role === UserRole.EMPLOYEE ? profile.referral_code : '');
+      if (code) setReferralCodeInput(code.toUpperCase());
     }
   }, [profile]);
 
@@ -195,7 +212,12 @@ export const SubscriptionSection: React.FC<SubscriptionSectionProps> = ({
       const randomDigits = Math.floor(100000 + Math.random() * 900000);
       const cardNumber = `NIL-SUB-${randomDigits}`;
 
-      const newSubData: Omit<Subscription, 'id'> = {
+      const cleanRefCode = (referralCodeInput || profile?.referred_by_code || '').trim().toUpperCase();
+      const matchedStaff = cleanRefCode
+        ? await resolveEmployeeProfile({ referredByCode: cleanRefCode, profilesList: profiles })
+        : (profile?.role === UserRole.EMPLOYEE ? profile : null);
+
+      const newSubData: Record<string, any> = {
         user_id: profile?.id || 'guest_' + Date.now(),
         user_name: formName.trim(),
         user_phone: formPhone.trim(),
@@ -212,18 +234,31 @@ export const SubscriptionSection: React.FC<SubscriptionSectionProps> = ({
         card_number: cardNumber,
         status: 'pending',
         created_at: new Date().toISOString(),
+        commission_amount: STAFF_SUBSCRIPTION_COMMISSION_BDT,
+        commission_credited: false
       };
 
+      if (cleanRefCode) newSubData.referred_by_code = cleanRefCode;
+      if (matchedStaff) {
+        newSubData.staff_id = matchedStaff.id;
+        newSubData.staff_name = matchedStaff.full_name;
+        newSubData.staff_code = (matchedStaff.referral_code || cleanRefCode || '').toUpperCase();
+      }
+
       const docRef = await addDoc(collection(db, 'subscriptions'), newSubData);
-      const createdSub: Subscription = { id: docRef.id, ...newSubData };
+      const createdSub: Subscription = { id: docRef.id, ...(newSubData as Omit<Subscription, 'id'>) };
 
       setSubscriptions(prev => [createdSub, ...prev]);
       setUserSubscription(createdSub);
       setShowApplyModal(false);
       setTrxId('');
+      if (onRefreshData) {
+        onRefreshData().catch(() => {});
+      }
 
       // Auto-prompt WhatsApp confirmation
-      const msg = `আসসালামু আলাইকুম, আমি Nilpha Health এ ${activePlan.title} (${selectedDuration} বছর মেয়াদী, ৳${activePricing.price}) এর জন্য সাবস্ক্রিপশন আবেদন করেছি।\nকার্ড নং: ${cardNumber}\nনাম: ${formName}\nমোবাইল: ${formPhone}\nপেমেন্ট TrxID: ${trxId.toUpperCase()}`;
+      const refLine = cleanRefCode ? `\nরেফারেল কোড: ${cleanRefCode}` : '';
+      const msg = `আসসালামু আলাইকুম, আমি Nilpha Health এ ${activePlan.title} (${selectedDuration} বছর মেয়াদী, ৳${activePricing.price}) এর জন্য সাবস্ক্রিপশন আবেদন করেছি।\nকার্ড নং: ${cardNumber}\nনাম: ${formName}\nমোবাইল: ${formPhone}\nপেমেন্ট TrxID: ${trxId.toUpperCase()}${refLine}`;
       window.open(`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(msg)}`, '_blank');
 
     } catch (err: any) {
@@ -249,14 +284,37 @@ export const SubscriptionSection: React.FC<SubscriptionSectionProps> = ({
         approved_at: validFrom
       });
 
+      const commRes = await creditSubscriptionCommissionToStaff(sub.id, sub, profiles);
+
       setSubscriptions(prev => prev.map(item => 
         item.id === sub.id 
-          ? { ...item, status: 'approved', valid_from: validFrom, valid_until: validUntil, approved_at: validFrom } 
+          ? {
+              ...item,
+              status: 'approved',
+              valid_from: validFrom,
+              valid_until: validUntil,
+              approved_at: validFrom,
+              ...(commRes.credited
+                ? {
+                    commission_credited: true,
+                    commission_amount: commRes.amount,
+                    commission_to_id: commRes.staffId
+                  }
+                : {})
+            } 
           : item
       ));
 
       if (userSubscription?.id === sub.id) {
         setUserSubscription(prev => prev ? { ...prev, status: 'approved', valid_from: validFrom, valid_until: validUntil, approved_at: validFrom } : null);
+      }
+
+      if (onRefreshData) {
+        onRefreshData().catch(() => {});
+      }
+
+      if (commRes.credited) {
+        alert(`✓ সাবস্ক্রিপশন অনুমোদিত হয়েছে!\n\nরেফারকারী স্টাফ (${commRes.staffName || commRes.staffCode}) এর ওয়ালেটে +৳${commRes.amount} কমিশন যুক্ত করা হয়েছে।`);
       }
 
       // Option to notify user via WhatsApp
@@ -445,6 +503,20 @@ export const SubscriptionSection: React.FC<SubscriptionSectionProps> = ({
                         <p className="text-xs text-slate-600 font-medium">
                           📍 {sub.address || 'ঠিকানা দেওয়া হয়নি'}, {sub.district || 'নীলফামারী'}
                         </p>
+                        {(sub.staff_name || sub.staff_code || sub.referred_by_code) && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[10px] font-black bg-violet-100 text-violet-800 border border-violet-200 px-2.5 py-0.5 rounded-full">
+                              💼 ফিল্ড স্টাফ রেফার: {sub.staff_name || 'স্টাফ'} ({sub.staff_code || sub.referred_by_code})
+                            </span>
+                            <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full border ${
+                              sub.commission_credited
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                : 'bg-amber-100 text-amber-800 border-amber-200'
+                            }`}>
+                              {sub.commission_credited ? '✓ ৳৫০ কমিশন ওয়ালেটে যুক্ত হয়েছে' : '⏳ অনুমোদনে +৳৫০ কমিশন'}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="text-right space-y-1">
@@ -850,6 +922,19 @@ export const SubscriptionSection: React.FC<SubscriptionSectionProps> = ({
                     value={formAddress}
                     onChange={e => setFormAddress(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-600 focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 block mb-1">
+                    স্টাফ / রেফারেল কোড (যদি কোনো কর্মীর মাধ্যমে করে থাকেন)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="যেমন: EMP101 (ঐচ্ছিক)"
+                    value={referralCodeInput}
+                    onChange={e => setReferralCodeInput(e.target.value.toUpperCase())}
+                    className="w-full px-3.5 py-2.5 bg-violet-50/50 border border-violet-200 rounded-xl text-xs font-mono font-black uppercase text-violet-700 outline-none focus:border-violet-600 focus:bg-white"
                   />
                 </div>
               </div>

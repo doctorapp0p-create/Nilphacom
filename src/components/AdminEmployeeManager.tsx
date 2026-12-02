@@ -4,17 +4,21 @@ import {
   Trash2, Edit3, Eye, EyeOff, CheckSquare, Square, 
   Sparkles, AlertCircle, Search, Copy, Check, Lock, 
   Unlock, User, Stethoscope, TestTube, Gift, Users, 
-  Pill, Ambulance, HeartHandshake, CalendarCheck
+  Pill, Ambulance, HeartHandshake, CalendarCheck, CreditCard, Wallet
 } from 'lucide-react';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth as getTempAuth, createUserWithEmailAndPassword, signOut as signTempOut } from 'firebase/auth';
 import { doc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
 import { auth, db } from '../../services/firebase';
-import { Profile, UserRole, EmployeePermissions } from '../../types';
+import { Profile, UserRole, EmployeePermissions, Order, Subscription, Withdrawal } from '../../types';
 
 interface AdminEmployeeManagerProps {
   profiles: Profile[];
   currentAdminProfile: Profile;
+  orders?: Order[];
+  appointments?: any[];
+  subscriptions?: Subscription[];
+  withdrawals?: Withdrawal[];
   onRefreshData?: () => Promise<void>;
 }
 
@@ -105,6 +109,22 @@ const PERMISSION_CONFIG: {
     description: 'গরিব গর্ভবতী মায়েদের অনুদান আবেদন ও মানবসেবা ফান্ড তালিকা দেখা।',
     icon: HeartHandshake,
     color: 'text-emerald-600 bg-emerald-50 border-emerald-200'
+  },
+  {
+    key: 'manage_subscriptions',
+    label: 'সাবস্ক্রিপশন প্যাকেজ বিক্রি ও রেফার (৳৫০/প্যাকেজ কমিশন)',
+    badge: 'সাবস্ক্রিপশন (৳৫০)',
+    description: 'রোগীদের ৩/৫ বছর মেয়াদী হেলথ কার্ড সাবস্ক্রিপশন বিক্রি ও অনুমোদনে ৳৫০ কমিশন অর্জন।',
+    icon: CreditCard,
+    color: 'text-indigo-600 bg-indigo-50 border-indigo-200'
+  },
+  {
+    key: 'field_commission_wallet',
+    label: 'ডেইলি হিসাব, ওয়ালেট ও বিকাশ/নগদ উইথড্র (Wallet & Daily Log)',
+    badge: 'ডেইলি হিসাব ও ওয়ালেট',
+    description: 'প্রতিদিনের রোগী/টেস্ট/রেজিস্ট্রেশন/প্যাকেজ হিসাব দেখা ও বিকাশ/নগদে কমিশন উইথড্র করা।',
+    icon: Wallet,
+    color: 'text-pink-600 bg-pink-50 border-pink-200'
   }
 ];
 
@@ -119,11 +139,17 @@ const DEFAULT_EMPLOYEE_PERMISSIONS: EmployeePermissions = {
   manage_blood_donors: false,
   manage_ambulance_emergency: false,
   manage_donations: false,
+  manage_subscriptions: true,
+  field_commission_wallet: true,
 };
 
 export const AdminEmployeeManager: React.FC<AdminEmployeeManagerProps> = ({
   profiles,
   currentAdminProfile,
+  orders = [],
+  appointments = [],
+  subscriptions = [],
+  withdrawals = [],
   onRefreshData
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -656,6 +682,83 @@ export const AdminEmployeeManager: React.FC<AdminEmployeeManagerProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Live Field Performance & Commission Wallet Metrics */}
+                {(() => {
+                  const staffCodeUpper = (emp.referral_code || '').trim().toUpperCase();
+                  const referredRegs = profiles.filter(
+                    p =>
+                      p.created_by === emp.id ||
+                      (staffCodeUpper && (p.referred_by_code || '').trim().toUpperCase() === staffCodeUpper)
+                  ).length;
+                  const staffAppointments = appointments.filter(
+                    a =>
+                      a.staff_id === emp.id ||
+                      a.created_by === emp.id ||
+                      (staffCodeUpper && (a.referred_by_code || '').trim().toUpperCase() === staffCodeUpper)
+                  ).length;
+                  const staffOrders = orders.filter(
+                    o =>
+                      o.staff_id === emp.id ||
+                      o.confirmed_by_staff_id === emp.id ||
+                      (staffCodeUpper &&
+                        ((o.staff_code || '').trim().toUpperCase() === staffCodeUpper ||
+                          (o.referred_by_code || '').trim().toUpperCase() === staffCodeUpper ||
+                          (o.confirmed_by_staff_code || '').trim().toUpperCase() === staffCodeUpper))
+                  );
+                  const staffTestsCount = staffOrders.filter(o => o.order_type === 'lab_test').length;
+                  const staffProductCount = staffOrders.filter(o => o.order_type !== 'lab_test').length;
+                  const staffSubsCount = subscriptions.filter(
+                    s =>
+                      s.staff_id === emp.id ||
+                      (staffCodeUpper &&
+                        ((s.staff_code || '').trim().toUpperCase() === staffCodeUpper ||
+                          (s.referred_by_code || '').trim().toUpperCase() === staffCodeUpper))
+                  ).length;
+                  const staffWithdrawTotal = withdrawals
+                    .filter(w => w.user_id === emp.id && w.status === 'completed')
+                    .reduce((sum, w) => sum + (w.amount || 0), 0);
+
+                  return (
+                    <div className="bg-gradient-to-br from-violet-50/70 via-indigo-50/40 to-emerald-50/50 p-3.5 rounded-2xl border border-violet-200/80 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-black uppercase text-violet-900 tracking-wider flex items-center gap-1">
+                          <Wallet size={12} className="text-violet-600" /> ফিল্ড পারফরম্যান্স ও কমিশন ওয়ালেট
+                        </span>
+                        <span className="text-xs font-black bg-emerald-600 text-white px-2.5 py-0.5 rounded-lg shadow-2xs">
+                          ওয়ালেট: ৳{emp.taka_balance || 0}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1.5 text-center">
+                        <div className="bg-white p-1.5 rounded-xl border border-slate-100">
+                          <p className="text-[9px] text-slate-400 font-bold">রেজিস্ট্রেশন</p>
+                          <p className="text-xs font-black text-blue-700">{referredRegs} জন</p>
+                        </div>
+                        <div className="bg-white p-1.5 rounded-xl border border-slate-100">
+                          <p className="text-[9px] text-slate-400 font-bold">রোগী রেফার</p>
+                          <p className="text-xs font-black text-teal-700">{staffAppointments} জন</p>
+                        </div>
+                        <div className="bg-white p-1.5 rounded-xl border border-slate-100">
+                          <p className="text-[9px] text-slate-400 font-bold">ল্যাব টেস্ট</p>
+                          <p className="text-xs font-black text-indigo-700">{staffTestsCount} টি</p>
+                        </div>
+                        <div className="bg-white p-1.5 rounded-xl border border-slate-100">
+                          <p className="text-[9px] text-slate-400 font-bold">সাবস্ক্রিপশন</p>
+                          <p className="text-xs font-black text-amber-700">{staffSubsCount} টি</p>
+                        </div>
+                        <div className="bg-white p-1.5 rounded-xl border border-slate-100">
+                          <p className="text-[9px] text-slate-400 font-bold">প্রডাক্ট/সেবা</p>
+                          <p className="text-xs font-black text-sky-700">{staffProductCount} টি</p>
+                        </div>
+                      </div>
+                      {staffWithdrawTotal > 0 && (
+                        <p className="text-[10px] text-emerald-700 font-bold text-right">
+                          মোট উত্তোলিত (Paid): ৳{staffWithdrawTotal}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Permissions Breakdown Preview */}
                 <div className="space-y-2">

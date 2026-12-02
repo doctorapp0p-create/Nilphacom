@@ -106,6 +106,12 @@
         "commission_rate": { "type": "number" },
         "commission_amount": { "type": "number" },
         "commission_source": { "type": "string" },
+        "staff_commission_rate": { "type": "number" },
+        "staff_commission_amount": { "type": "number" },
+        "staff_commission_credited": { "type": "boolean" },
+        "staff_commission_credited_at": { "type": "string", "format": "date-time" },
+        "staff_commission_to_id": { "type": "string" },
+        "staff_commission_to_code": { "type": "string" },
         "status": { "type": "string", "enum": ["pending", "verified", "processing", "completed", "cancelled"] }
       },
       "required": ["user_id", "item_name", "amount", "status"]
@@ -202,6 +208,9 @@
         "account_number": { "type": "string" },
         "amount": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "completed", "rejected"] },
+        "is_staff_withdrawal": { "type": "boolean" },
+        "staff_code": { "type": "string" },
+        "designation": { "type": "string" },
         "created_at": { "type": "string" }
       },
       "required": ["user_id", "method", "account_number", "amount", "status"]
@@ -408,7 +417,15 @@
         "valid_until": { "type": "string" },
         "created_at": { "type": "string" },
         "approved_at": { "type": "string" },
-        "admin_notes": { "type": "string" }
+        "admin_notes": { "type": "string" },
+        "referred_by_code": { "type": "string" },
+        "staff_id": { "type": "string" },
+        "staff_name": { "type": "string" },
+        "staff_code": { "type": "string" },
+        "commission_amount": { "type": "number" },
+        "commission_credited": { "type": "boolean" },
+        "commission_credited_at": { "type": "string" },
+        "commission_to_id": { "type": "string" }
       },
       "required": ["id", "user_id", "user_name", "user_phone", "plan_type", "duration_years", "fee", "payment_method", "payment_sender_phone", "trx_id", "status", "created_at"]
     },

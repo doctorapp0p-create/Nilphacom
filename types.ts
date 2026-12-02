@@ -19,6 +19,8 @@ export interface EmployeePermissions {
   manage_blood_donors?: boolean; // রক্তদাতা ডিরেক্টরি
   manage_ambulance_emergency?: boolean; // অ্যাম্বুলেন্স ও জরুরি সেবা
   manage_donations?: boolean; // অনুদান ও সিজার ফান্ড
+  manage_subscriptions?: boolean; // সাবস্ক্রিপশন প্যাকেজ ও কার্ড
+  field_commission_wallet?: boolean; // ডেইলি হিসাব, কমিশন ওয়ালেট ও বিকাশ/নগদ উইথড্র
 }
 
 export interface Profile {
@@ -149,6 +151,12 @@ export interface Order {
   confirmed_by_staff_code?: string;
   confirmed_by_staff_designation?: string;
   confirmed_at?: string;
+  staff_commission_rate?: number;
+  staff_commission_amount?: number;
+  staff_commission_credited?: boolean;
+  staff_commission_credited_at?: string;
+  staff_commission_to_id?: string;
+  staff_commission_to_code?: string;
 }
 
 export interface Coupon {
@@ -348,6 +356,9 @@ export interface Withdrawal {
   method: 'bkash' | 'nagad';
   account_number: string;
   status: 'pending' | 'completed' | 'rejected';
+  is_staff_withdrawal?: boolean;
+  staff_code?: string;
+  designation?: string;
   created_at: string;
 }
 
@@ -595,6 +606,14 @@ export interface Subscription {
   created_at: string;
   approved_at?: string;
   admin_notes?: string;
+  referred_by_code?: string;
+  staff_id?: string;
+  staff_name?: string;
+  staff_code?: string;
+  commission_amount?: number;
+  commission_credited?: boolean;
+  commission_credited_at?: string;
+  commission_to_id?: string;
 }
 
 export type BloodGroup = 'A+' | 'A-' | 'B+' | 'B-' | 'O+' | 'O-' | 'AB+' | 'AB-';

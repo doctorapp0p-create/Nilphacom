@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth as getTempAuth, signOut as signTempOut } from 'firebase/auth';
-import { UserRole, Doctor, Clinic, Medicine, Order, Profile, Prescription, LabTest, Quiz, QuizSubmission, Withdrawal, PharmacyStore } from './types';
+import { UserRole, Doctor, Clinic, Medicine, Order, Profile, Prescription, LabTest, Quiz, QuizSubmission, Withdrawal, PharmacyStore, Subscription } from './types';
 import { DOCTORS, CLINICS, MEDICINES, EMERGENCY_SERVICES, DISTRICTS, LAB_TESTS, SPECIALTIES } from './constants';
 import { slugify, toVirtualEmail, normalizePhoneNumber, normalizeDigits, getLoginCandidateEmails } from './utils';
 import { ALL_DISTRICTS_DATA } from './src/data/addressData';
@@ -69,6 +69,7 @@ import { AdminEmployeeManager } from './src/components/AdminEmployeeManager';
 import { EmployeePortal } from './src/components/EmployeePortal';
 import { AdminBackupExportSection } from './src/components/AdminBackupExportSection';
 import { buildOrderWhatsAppMessage, buildWhatsAppHref, getOrderBreakdown } from './src/utils/orderWhatsApp';
+import { creditOrderCommissionToStaff, reverseOrderCommissionForStaff, resolveEmployeeProfile, STAFF_ORDER_COMMISSION_PERCENT } from './src/services/staffCommissionService';
 import { Share2, Bot, Video, Microscope, Ambulance, Star, ShieldCheck, Zap, MessageSquare, ArrowRight, X, Download, Smartphone, Stethoscope, Percent, MapPin, Calendar, Clock, Phone, BadgeCheck, Search, ChevronRight, FileText, Youtube, User, HelpCircle, Wallet, LogOut, Gift, Building, HeartHandshake, Baby, Heart, CreditCard, Plus, CheckCircle2, AlertCircle, RefreshCw, Tag, Camera, Database, Copy, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -784,6 +785,7 @@ const AdminDashboard: React.FC<{
   quizzes?: any[],
   submissions?: any[],
   withdrawals?: any[],
+  subscriptions?: Subscription[],
   onAddQuiz?: (videoTitle: string, uploadDate: string, question: string, prizeAmount: number, answerHint?: string) => Promise<void>,
   onUpdateSubmissionStatus?: (submissionId: string, status: 'correct' | 'incorrect', userId: string, prizeAmount: number) => Promise<void>,
   onUpdateWithdrawalStatus?: (withdrawalId: string, status: 'completed' | 'rejected', userId: string, amount: number) => Promise<void>,
@@ -794,7 +796,7 @@ const AdminDashboard: React.FC<{
   onCouponsUpdated?: () => void,
   onChangeDoctorPhoto?: (doctor: Doctor) => void,
   onViewWebsite?: () => void,
-}> = ({ profile, onLogout, ticker, setTicker, onUpdateTicker, doctors, hospitals, labTests, orders, profiles, appointments, onAdd, onEdit, onDelete, onRefreshAdminData, onUpdateAppointmentStatus, onUpdateOrderStatus, quizzes = [], submissions = [], withdrawals = [], onAddQuiz, onUpdateSubmissionStatus, onUpdateWithdrawalStatus, isLabTestsServiceEnabled = true, onToggleGlobalLabTestsService, onToggleTestActive, onToggleAllTests, onCouponsUpdated, onChangeDoctorPhoto, onViewWebsite }) => {
+}> = ({ profile, onLogout, ticker, setTicker, onUpdateTicker, doctors, hospitals, labTests, orders, profiles, appointments, onAdd, onEdit, onDelete, onRefreshAdminData, onUpdateAppointmentStatus, onUpdateOrderStatus, quizzes = [], submissions = [], withdrawals = [], subscriptions = [], onAddQuiz, onUpdateSubmissionStatus, onUpdateWithdrawalStatus, isLabTestsServiceEnabled = true, onToggleGlobalLabTestsService, onToggleTestActive, onToggleAllTests, onCouponsUpdated, onChangeDoctorPhoto, onViewWebsite }) => {
   const [activeSubTab, setActiveSubTab] = useState<'today_apps' | 'overview' | 'doctors' | 'orders' | 'hospitals' | 'labtests' | 'coupons' | 'billing' | 'referrals' | 'patients' | 'quizzes' | 'withdrawals' | 'free_doctors' | 'maternity_donation' | 'subscriptions' | 'doctor_portal' | 'employees' | 'backup'>('today_apps');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
@@ -3248,7 +3250,14 @@ const AdminDashboard: React.FC<{
                     <div key={wd.id} className="p-4 rounded-2xl border border-slate-100 bg-slate-50 space-y-4">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="text-left">
-                          <p className="text-xs font-black text-slate-800">{wd.user_full_name || 'ইউজার'}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-xs font-black text-slate-800">{wd.user_full_name || 'ইউজার'}</p>
+                            {wd.is_staff_withdrawal && (
+                              <span className="text-[9px] font-black bg-violet-100 text-violet-800 border border-violet-200 px-2 py-0.5 rounded-full">
+                                💼 স্টাফ কমিশন উইথড্র {wd.staff_code ? `(${wd.staff_code})` : ''} {wd.designation ? `• ${wd.designation}` : ''}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[9px] text-slate-400 font-bold">ফোন নম্বর: {wd.user_phone || 'N/A'}</p>
                         </div>
                         <div className="flex items-center gap-3">
@@ -3313,7 +3322,7 @@ const AdminDashboard: React.FC<{
         )}
 
         {activeSubTab === 'subscriptions' && (
-          <SubscriptionSection profile={profile} isAdmin={true} whatsappNumber={WHATSAPP_NUMBER} />
+          <SubscriptionSection profile={profile} isAdmin={true} whatsappNumber={WHATSAPP_NUMBER} profiles={profiles} onRefreshData={onRefreshAdminData} />
         )}
 
         {activeSubTab === 'doctor_portal' && (
@@ -3689,6 +3698,10 @@ const AdminDashboard: React.FC<{
           <AdminEmployeeManager
             profiles={profiles}
             currentAdminProfile={profile}
+            orders={orders}
+            appointments={appointments}
+            subscriptions={subscriptions}
+            withdrawals={withdrawals}
             onRefreshData={onRefreshAdminData}
           />
         )}
@@ -4284,6 +4297,7 @@ export default function App() {
   const [allQuizzes, setAllQuizzes] = useState<any[]>([]);
   const [allSubmissions, setAllSubmissions] = useState<any[]>([]);
   const [allWithdrawals, setAllWithdrawals] = useState<any[]>([]);
+  const [allSubscriptions, setAllSubscriptions] = useState<Subscription[]>([]);
 
   // Local UI states for Reward & Quiz inputs
   const [withdrawMethod, setWithdrawMethod] = useState<'bkash' | 'nagad'>('bkash');
@@ -6469,6 +6483,24 @@ export default function App() {
     } catch (e) {
       console.warn("Admin fetch withdrawals error:", e);
     }
+
+    // Fetch all subscriptions
+    try {
+      const subListSnap = await getDocs(collection(db, 'subscriptions'));
+      const subsList = subListSnap.docs.map(d => ({ id: d.id, ...d.data() } as Subscription));
+      subsList.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+      setAllSubscriptions(subsList);
+    } catch (e) {
+      console.warn("Admin fetch subscriptions error:", e);
+    }
+
+    // Keep logged-in profile wallet balance synced from fresh rawProfiles
+    if (profile?.id && rawProfiles.length > 0) {
+      const freshSelf = rawProfiles.find(rp => rp.id === profile.id);
+      if (freshSelf && typeof freshSelf.taka_balance === 'number' && freshSelf.taka_balance !== profile.taka_balance) {
+        setProfile(prev => (prev ? { ...prev, taka_balance: freshSelf.taka_balance, reward_points: freshSelf.reward_points } : prev));
+      }
+    }
   };
 
   const handleUpdateAppointmentStatus = async (appId: string, status: 'pending' | 'visited' | 'absent') => {
@@ -6624,12 +6656,29 @@ export default function App() {
     }
     try {
       const orderRef = doc(db, 'orders', orderId);
+      const orderSnap = await getDoc(orderRef);
+      const existingOrder = orderSnap.exists() ? ({ id: orderId, ...orderSnap.data() } as Order) : (allOrders.find(o => o.id === orderId) || null);
+
       await updateDoc(orderRef, { status });
+
+      let commMessage = '';
+      if ((status === 'verified' || status === 'completed') && existingOrder) {
+        const commRes = await creditOrderCommissionToStaff(orderId, existingOrder, allProfiles);
+        if (commRes.credited) {
+          commMessage = `\n\n💼 স্টাফ (${commRes.staffName || commRes.staffCode}) এর ওয়ালেটে ৫% কমিশন (+৳${commRes.amount}) যুক্ত হয়েছে!`;
+        }
+      } else if (status === 'cancelled') {
+        const revRes = await reverseOrderCommissionForStaff(orderId);
+        if (revRes.reversed) {
+          commMessage = `\n\nপূর্বের স্টাফ কমিশন (-৳${revRes.amount}) ওয়ালেট থেকে সমন্বয় করা হয়েছে।`;
+        }
+      }
+
       const statusText = 
         status === 'verified' ? 'একসেপ্ট (Verified)' :
         status === 'completed' ? 'সম্পন্ন (Completed)' :
         status === 'cancelled' ? 'ডিনাই / বাতিল (Cancelled)' : 'পেন্ডিং';
-      alert(`অর্ডার স্ট্যাটাস সফলভাবে "${statusText}" আপডেট করা হয়েছে!`);
+      alert(`অর্ডার স্ট্যাটাস সফলভাবে "${statusText}" আপডেট করা হয়েছে!${commMessage}`);
       await fetchAdminData();
       await fetchUserData();
     } catch (err: any) {
@@ -7860,6 +7909,18 @@ export default function App() {
     const shopCommissionAmt = commissionBeneficiaryShop ? Math.round(discountedServiceAmount * 0.05) : 0;
 
     setIsProcessing(true);
+
+    const matchedStaffForOrder = await resolveEmployeeProfile({
+      staffId: profile?.role === UserRole.EMPLOYEE ? profile.id : undefined,
+      staffCode: profile?.role === UserRole.EMPLOYEE ? profile.referral_code : undefined,
+      referredByCode: userRefCodeClean || undefined,
+      coupon: appliedCoupon,
+      profilesList: allProfiles
+    });
+    const staffOrderCommAmt = matchedStaffForOrder
+      ? Math.round(discountedServiceAmount * (STAFF_ORDER_COMMISSION_PERCENT / 100))
+      : 0;
+
     const newOrder: Order = {
       user_id: user.uid || user.id,
       user_email: user.email || 'guest@jb.com',
@@ -7895,6 +7956,12 @@ export default function App() {
       commission_source: commissionBeneficiaryShop ? commissionSource : undefined,
       subscription_plan_name: profile?.active_subscription?.plan_name || (profile?.active_subscription ? `${profile.active_subscription.package_type === 'test_discount_only' ? 'Package 1 (Test 20% Discount)' : 'Package 2 (Test 20% + Free Doctor Consultation)'} - ${profile.active_subscription.years} Years` : ''),
       referred_by_code: profile?.referred_by_code || profile?.referral_code || localStorage.getItem('prefilled_referral_code') || '',
+      staff_id: matchedStaffForOrder?.id,
+      staff_name: matchedStaffForOrder?.full_name,
+      staff_code: matchedStaffForOrder?.referral_code?.toUpperCase(),
+      staff_commission_rate: matchedStaffForOrder ? STAFF_ORDER_COMMISSION_PERCENT : undefined,
+      staff_commission_amount: matchedStaffForOrder ? staffOrderCommAmt : undefined,
+      staff_commission_credited: false,
       status: 'pending',
       created_at: new Date().toISOString()
     };
@@ -8865,9 +8932,9 @@ export default function App() {
         <Route path="/districts/:slug" element={<DistrictLandingPage doctorsList={doctors} />} />
         <Route path="/doctor-portal" element={<DoctorPortal currentProfile={profile || { id: 'guest', full_name: 'Doctor', role: UserRole.DOCTOR, phone: '' }} doctorsList={doctors} labTestsList={labTests} onLogout={logout} />} />
         <Route path="/doctor" element={<DoctorPortal currentProfile={profile || { id: 'guest', full_name: 'Doctor', role: UserRole.DOCTOR, phone: '' }} doctorsList={doctors} labTestsList={labTests} onLogout={logout} />} />
-        <Route path="/employee-portal" element={<EmployeePortal currentProfile={profile || { id: 'guest', full_name: 'Staff', role: UserRole.EMPLOYEE, phone: '' }} profiles={allProfiles} labTests={labTests} orders={allOrders} doctors={doctors} hospitals={hospitals} appointments={allAppointments} coupons={couponsList} onLogout={logout} onRefreshData={fetchAdminData} onRefreshCoupons={fetchCouponsList} onNavigateHome={() => navigate('/')} />} />
-        <Route path="/employee" element={<EmployeePortal currentProfile={profile || { id: 'guest', full_name: 'Staff', role: UserRole.EMPLOYEE, phone: '' }} profiles={allProfiles} labTests={labTests} orders={allOrders} doctors={doctors} hospitals={hospitals} appointments={allAppointments} coupons={couponsList} onLogout={logout} onRefreshData={fetchAdminData} onRefreshCoupons={fetchCouponsList} onNavigateHome={() => navigate('/')} />} />
-        <Route path="/staff" element={<EmployeePortal currentProfile={profile || { id: 'guest', full_name: 'Staff', role: UserRole.EMPLOYEE, phone: '' }} profiles={allProfiles} labTests={labTests} orders={allOrders} doctors={doctors} hospitals={hospitals} appointments={allAppointments} coupons={couponsList} onLogout={logout} onRefreshData={fetchAdminData} onRefreshCoupons={fetchCouponsList} onNavigateHome={() => navigate('/')} />} />
+        <Route path="/employee-portal" element={<EmployeePortal currentProfile={profile || { id: 'guest', full_name: 'Staff', role: UserRole.EMPLOYEE, phone: '', status: 'active' }} profiles={allProfiles} labTests={labTests} orders={allOrders} doctors={doctors} hospitals={hospitals} appointments={allAppointments} coupons={couponsList} subscriptions={allSubscriptions} withdrawals={allWithdrawals} onBalanceUpdated={(newBal) => setProfile(prev => (prev ? { ...prev, taka_balance: newBal } : prev))} onLogout={logout} onRefreshData={fetchAdminData} onRefreshCoupons={fetchCouponsList} onNavigateHome={() => navigate('/')} />} />
+        <Route path="/employee" element={<EmployeePortal currentProfile={profile || { id: 'guest', full_name: 'Staff', role: UserRole.EMPLOYEE, phone: '', status: 'active' }} profiles={allProfiles} labTests={labTests} orders={allOrders} doctors={doctors} hospitals={hospitals} appointments={allAppointments} coupons={couponsList} subscriptions={allSubscriptions} withdrawals={allWithdrawals} onBalanceUpdated={(newBal) => setProfile(prev => (prev ? { ...prev, taka_balance: newBal } : prev))} onLogout={logout} onRefreshData={fetchAdminData} onRefreshCoupons={fetchCouponsList} onNavigateHome={() => navigate('/')} />} />
+        <Route path="/staff" element={<EmployeePortal currentProfile={profile || { id: 'guest', full_name: 'Staff', role: UserRole.EMPLOYEE, phone: '', status: 'active' }} profiles={allProfiles} labTests={labTests} orders={allOrders} doctors={doctors} hospitals={hospitals} appointments={allAppointments} coupons={couponsList} subscriptions={allSubscriptions} withdrawals={allWithdrawals} onBalanceUpdated={(newBal) => setProfile(prev => (prev ? { ...prev, taka_balance: newBal } : prev))} onLogout={logout} onRefreshData={fetchAdminData} onRefreshCoupons={fetchCouponsList} onNavigateHome={() => navigate('/')} />} />
 
         {/* Main App Experience */}
         <Route path="*" element={
@@ -8904,6 +8971,7 @@ export default function App() {
                 quizzes={allQuizzes}
                 submissions={allSubmissions}
                 withdrawals={allWithdrawals}
+                subscriptions={allSubscriptions}
                 onAddQuiz={handleAddQuiz}
                 onUpdateSubmissionStatus={handleUpdateSubmissionStatus}
                 onUpdateWithdrawalStatus={handleUpdateWithdrawalStatus}
@@ -9055,6 +9123,9 @@ export default function App() {
                     hospitals={hospitals} 
                     appointments={allAppointments} 
                     coupons={couponsList}
+                    subscriptions={allSubscriptions}
+                    withdrawals={allWithdrawals}
+                    onBalanceUpdated={(newBal) => setProfile(prev => (prev ? { ...prev, taka_balance: newBal } : prev))}
                     onLogout={logout} 
                     onRefreshData={fetchAdminData} 
                     onRefreshCoupons={fetchCouponsList}
@@ -9992,6 +10063,8 @@ export default function App() {
                            <SubscriptionSection 
                              profile={profile} 
                              whatsappNumber={WHATSAPP_NUMBER} 
+                             profiles={allProfiles}
+                             onRefreshData={fetchAdminData}
                              onOpenAuth={() => setShowAuthModal(true)} 
                            />
                          </div>

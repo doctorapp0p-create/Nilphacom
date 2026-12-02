@@ -8,6 +8,10 @@ import {
   doc,
   deleteDoc
 } from 'firebase/firestore';
+import {
+  resolveEmployeeProfile,
+  STAFF_ORDER_COMMISSION_PERCENT
+} from '../services/staffCommissionService';
 import { 
   ShoppingBag, 
   Store, 
@@ -815,6 +819,16 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
         ? `COD-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
         : transactionId.trim().toUpperCase();
 
+      // Resolve any referring Staff member (from user referral code or profile role) for 5% staff commission
+      const matchedStaff = await resolveEmployeeProfile({
+        staffId: profile?.role === 'EMPLOYEE' ? profile.id : undefined,
+        staffCode: profile?.role === 'EMPLOYEE' ? profile.referral_code : undefined,
+        referredByCode: userRefCode || undefined
+      });
+      const staffCommAmount = matchedStaff
+        ? Math.round(netProductAmount * (STAFF_ORDER_COMMISSION_PERCENT / 100))
+        : 0;
+
       const orderData: Order = {
         user_id: user.uid,
         user_email: user.email || toVirtualEmail(buyerPhone),
@@ -858,6 +872,12 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
         })),
         delivery_address: finalDeliveryAddress,
         referred_by_code: userRefCode || undefined,
+        staff_id: matchedStaff?.id,
+        staff_name: matchedStaff?.full_name,
+        staff_code: matchedStaff?.referral_code?.toUpperCase(),
+        staff_commission_rate: matchedStaff ? STAFF_ORDER_COMMISSION_PERCENT : undefined,
+        staff_commission_amount: matchedStaff ? staffCommAmount : undefined,
+        staff_commission_credited: false,
         created_at: new Date().toISOString()
       };
 

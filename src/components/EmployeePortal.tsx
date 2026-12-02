@@ -34,13 +34,27 @@ import {
   MessageCircle,
   ChevronDown,
   ChevronUp,
-  BadgeCheck
+  BadgeCheck,
+  Wallet,
+  TrendingUp,
+  Coins,
+  ArrowUpRight,
+  Info,
+  Clock
 } from 'lucide-react';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth as getTempAuth, createUserWithEmailAndPassword, signOut as signTempOut } from 'firebase/auth';
 import { doc, setDoc, addDoc, updateDoc, collection } from 'firebase/firestore';
 import { auth, db, ensureFirebaseAuthSession, runWithServiceOperatorFirestore } from '../../services/firebase';
-import { Profile, UserRole, LabTest, Order, Doctor, Clinic, Coupon } from '../../types';
+import { Profile, UserRole, LabTest, Order, Doctor, Clinic, Coupon, Subscription, SubscriptionPlanType, Withdrawal } from '../../types';
+import { SUBSCRIPTION_PLANS } from './SubscriptionSection';
+import {
+  creditOrderCommissionToStaff,
+  submitStaffWithdrawalRequest,
+  STAFF_MIN_WITHDRAWAL_BDT,
+  STAFF_ORDER_COMMISSION_PERCENT,
+  STAFF_SUBSCRIPTION_COMMISSION_BDT
+} from '../services/staffCommissionService';
 import {
   ALL_MEDICINES_DATA,
   TOP_PHARMA_COMPANIES,
@@ -68,6 +82,9 @@ interface EmployeePortalProps {
   hospitals: Clinic[];
   appointments: any[];
   coupons?: Coupon[];
+  subscriptions?: Subscription[];
+  withdrawals?: Withdrawal[];
+  onBalanceUpdated?: (newBalance: number) => void;
   onLogout: () => void;
   onRefreshData?: () => Promise<void>;
   onRefreshCoupons?: () => Promise<void>;
@@ -146,6 +163,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   hospitals,
   appointments,
   coupons = [],
+  subscriptions = [],
+  withdrawals = [],
+  onBalanceUpdated,
   onLogout,
   onRefreshData,
   onRefreshCoupons,
@@ -155,6 +175,16 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const myStaffCode = (currentProfile.referral_code || '').trim().toUpperCase();
   const todayKey = useMemo(() => getTodayDateKey(), []);
   const isSuspended = currentProfile.status === 'suspended';
+
+  const [localWalletBalanceOverride, setLocalWalletBalanceOverride] = useState<number | null>(null);
+  useEffect(() => {
+    setLocalWalletBalanceOverride(null);
+  }, [currentProfile.id, currentProfile.taka_balance]);
+
+  const liveWalletBalance = useMemo(() => {
+    if (localWalletBalanceOverride !== null) return localWalletBalanceOverride;
+    return Math.max(0, Number(currentProfile.taka_balance || 0));
+  }, [localWalletBalanceOverride, currentProfile.taka_balance]);
 
   const [localCoupons, setLocalCoupons] = useState<Coupon[]>(coupons);
   useEffect(() => {
@@ -183,9 +213,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     }
   };
 
-  // Default tab prioritizes Serial List -> Medicine Order -> Lab Tests -> Create User
+  // Default tab prioritizes Serial List -> Medicine Order -> Lab Tests -> Subscriptions -> Daily Wallet -> Create User
   const [activeTab, setActiveTab] = useState<
-    'appointments' | 'medicines' | 'lab_tests' | 'my_orders' | 'create_user' | 'my_users' | 'free_doctor'
+    'appointments' | 'medicines' | 'lab_tests' | 'subscriptions' | 'daily_wallet' | 'my_orders' | 'create_user' | 'my_users' | 'free_doctor'
   >('appointments');
 
   // Copied text helper
@@ -604,12 +634,37 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         [order.id!]: { ...prev[order.id!], ...updatePayload }
       }));
 
+      // Automatically credit 5% staff commission to wallet on verified/completed
+      let commissionBanner = '';
+      const commResult = await creditOrderCommissionToStaff(
+        order.id,
+        { ...order, ...updatePayload } as Order,
+        profiles
+      );
+      if (commResult.credited && commResult.amount > 0) {
+        setLocallyUpdatedOrders(prev => ({
+          ...prev,
+          [order.id!]: {
+            ...prev[order.id!],
+            staff_commission_credited: true,
+            staff_commission_amount: commResult.amount,
+            staff_commission_rate: STAFF_ORDER_COMMISSION_PERCENT
+          }
+        }));
+        if (!commResult.staffId || commResult.staffId === currentProfile.id) {
+          const updatedBal = liveWalletBalance + commResult.amount;
+          setLocalWalletBalanceOverride(updatedBal);
+          onBalanceUpdated?.(updatedBal);
+        }
+        commissionBanner = ` 🎉 ৫% কমিশন (+৳${commResult.amount}) ওয়ালেটে যুক্ত হয়েছে!`;
+      }
+
       setOrderConfirmFeedback({
         type: 'ok',
         orderId: order.id,
         text: `অর্ডার (${order.patient_name || order.sender_name}) আপনার স্টাফ আইডি (${myStaffCode || currentProfile.id}) দিয়ে সফলভাবে ${
           nextStatus === 'completed' ? 'সম্পন্ন (Completed)' : 'কনফার্ম (Verified)'
-        } করা হয়েছে! এখন নিচের হোয়াটসঅ্যাপ বাটনে ক্লিক করে রোগীকে সম্পূর্ণ বিবরণ পাঠান।`
+        } করা হয়েছে!${commissionBanner} এখন নিচের হোয়াটসঅ্যাপ বাটনে ক্লিক করে রোগীকে সম্পূর্ণ বিবরণ পাঠান।`
       });
 
       if (onRefreshData) {
@@ -624,6 +679,355 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       });
     } finally {
       setConfirmingOrderId(null);
+    }
+  };
+
+  // --- SUBSCRIPTIONS (৳50 COMMISSION PER APPROVED PACKAGE) ---
+  const [locallyCreatedSubscriptions, setLocallyCreatedSubscriptions] = useState<Subscription[]>([]);
+  const [subPlanType, setSubPlanType] = useState<SubscriptionPlanType>('tier1_test_discount');
+  const [subDuration, setSubDuration] = useState<3 | 5>(3);
+  const [subCustName, setSubCustName] = useState('');
+  const [subCustPhone, setSubCustPhone] = useState('');
+  const [subCustDistrict, setSubCustDistrict] = useState('নীলফামারী');
+  const [subCustAddress, setSubCustAddress] = useState('');
+  const [subPayMethod, setSubPayMethod] = useState<'bkash' | 'nagad' | 'rocket'>('bkash');
+  const [subSenderPhone, setSubSenderPhone] = useState('');
+  const [subTrxId, setSubTrxId] = useState('');
+  const [isSubmittingSub, setIsSubmittingSub] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
+  const [subSuccess, setSubSuccess] = useState<Subscription | null>(null);
+
+  const mergedSubscriptions = useMemo(() => {
+    const merged = [...locallyCreatedSubscriptions, ...subscriptions];
+    const seen = new Set<string>();
+    const unique: Subscription[] = [];
+    merged.forEach(s => {
+      const key = s.id || `${s.card_number}_${s.user_phone}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(s);
+      }
+    });
+    return unique;
+  }, [locallyCreatedSubscriptions, subscriptions]);
+
+  const mySubscriptions = useMemo(() => {
+    return mergedSubscriptions.filter(s => {
+      const matchId = s.staff_id === currentProfile.id || s.commission_to_id === currentProfile.id;
+      const matchCode = Boolean(
+        myStaffCode &&
+          ((s.staff_code || '').trim().toUpperCase() === myStaffCode ||
+            (s.referred_by_code || '').trim().toUpperCase() === myStaffCode)
+      );
+      const matchUser = Boolean(s.user_id && myReferredIds.has(s.user_id));
+      return matchId || matchCode || matchUser;
+    });
+  }, [mergedSubscriptions, currentProfile.id, myStaffCode, myReferredIds]);
+
+  const handleSubmitFieldSubscription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubError(null);
+    setSubSuccess(null);
+
+    if (!subCustName.trim() || subCustName.trim().length < 2) {
+      setSubError('গ্রাহক / রোগীর পূর্ণ নাম লিখুন।');
+      return;
+    }
+    const cleanPhone = subCustPhone.trim().replace(/[^0-9]/g, '');
+    if (cleanPhone.length !== 11) {
+      setSubError('সঠিক ১১-ডিজিটের মোবাইল নম্বর দিন।');
+      return;
+    }
+    const cleanSender = subSenderPhone.trim().replace(/[^0-9]/g, '');
+    if (cleanSender.length < 11) {
+      setSubError('যে নম্বর থেকে পেমেন্ট করা হয়েছে সেই নম্বরটি দিন।');
+      return;
+    }
+    if (!subTrxId.trim() || subTrxId.trim().length < 4) {
+      setSubError('সঠিক পেমেন্ট TrxID প্রদান করুন।');
+      return;
+    }
+
+    setIsSubmittingSub(true);
+    try {
+      await ensureFirebaseAuthSession();
+      const planObj = SUBSCRIPTION_PLANS.find(p => p.id === subPlanType) || SUBSCRIPTION_PLANS[0];
+      const pricingObj = planObj.pricing.find(pr => pr.durationYears === subDuration) || planObj.pricing[0];
+      const matchedPatient = profiles.find(
+        p => (p.phone || '').replace(/[^0-9]/g, '') === cleanPhone
+      );
+      const cardNumber = `NIL-SUB-${Math.floor(100000 + Math.random() * 900000)}`;
+
+      const subPayload: Omit<Subscription, 'id'> = {
+        user_id: matchedPatient?.id || `staff_pat_${cleanPhone}`,
+        user_name: subCustName.trim(),
+        user_phone: cleanPhone,
+        user_email: matchedPatient?.virtual_email || `${cleanPhone}@nilpha.com`,
+        district: subCustDistrict.trim() || 'নীলফামারী',
+        address: subCustAddress.trim(),
+        plan_type: subPlanType,
+        plan_name: planObj.title,
+        duration_years: subDuration,
+        fee: pricingObj.price,
+        payment_method: subPayMethod,
+        payment_sender_phone: cleanSender,
+        trx_id: subTrxId.trim().toUpperCase(),
+        card_number: cardNumber,
+        status: 'pending',
+        created_at: new Date().toISOString(),
+        referred_by_code: myStaffCode || currentProfile.id,
+        staff_id: currentProfile.id,
+        staff_name: currentProfile.full_name,
+        staff_code: myStaffCode || currentProfile.id,
+        commission_amount: STAFF_SUBSCRIPTION_COMMISSION_BDT,
+        commission_credited: false
+      };
+
+      let savedId = '';
+      try {
+        const docRef = await addDoc(collection(db, 'subscriptions'), subPayload);
+        savedId = docRef.id;
+      } catch (primErr: any) {
+        const msg = String(primErr?.code || primErr?.message || '');
+        if (msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED') || msg.includes('unauthenticated')) {
+          await runWithServiceOperatorFirestore(async serviceDb => {
+            const docRef = await addDoc(collection(serviceDb, 'subscriptions'), subPayload);
+            savedId = docRef.id;
+          });
+        } else {
+          throw primErr;
+        }
+      }
+
+      const createdSub: Subscription = { id: savedId || `sub_${Date.now()}`, ...subPayload };
+      setLocallyCreatedSubscriptions(prev => [createdSub, ...prev]);
+      setSubSuccess(createdSub);
+      setSubCustName('');
+      setSubCustPhone('');
+      setSubCustAddress('');
+      setSubSenderPhone('');
+      setSubTrxId('');
+
+      if (onRefreshData) {
+        onRefreshData().catch(() => {});
+      }
+    } catch (err) {
+      console.error('Staff subscription creation error:', err);
+      setSubError('সাবস্ক্রিপশন আবেদন জমা দিতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+    } finally {
+      setIsSubmittingSub(false);
+    }
+  };
+
+  // --- STAFF COMMISSION WALLET, DAILY LEDGER & BKASH/NAGAD WITHDRAWAL ---
+  const [locallyCreatedWithdrawals, setLocallyCreatedWithdrawals] = useState<Withdrawal[]>([]);
+  const [dailyDateFilter, setDailyDateFilter] = useState<string>(''); // '' = all dates
+  const [wdMethod, setWdMethod] = useState<'bkash' | 'nagad'>('bkash');
+  const [wdAccount, setWdAccount] = useState<string>(currentProfile.phone || '');
+  const [wdAmount, setWdAmount] = useState<string>('');
+  const [isSubmittingWd, setIsSubmittingWd] = useState(false);
+  const [wdFeedback, setWdFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const mergedWithdrawals = useMemo(() => {
+    const merged = [...locallyCreatedWithdrawals, ...withdrawals];
+    const seen = new Set<string>();
+    const unique: Withdrawal[] = [];
+    merged.forEach(w => {
+      const key = w.id || `${w.created_at}_${w.amount}_${w.account_number}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(w);
+      }
+    });
+    return unique.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  }, [locallyCreatedWithdrawals, withdrawals]);
+
+  const myWithdrawals = useMemo(() => {
+    return mergedWithdrawals.filter(
+      w =>
+        w.user_id === currentProfile.id ||
+        (myStaffCode && (w.staff_code || '').trim().toUpperCase() === myStaffCode)
+    );
+  }, [mergedWithdrawals, currentProfile.id, myStaffCode]);
+
+  const commissionStats = useMemo(() => {
+    let earnedFromSubs = 0;
+    let pendingFromSubs = 0;
+    mySubscriptions.forEach(s => {
+      const amt = s.commission_amount ?? STAFF_SUBSCRIPTION_COMMISSION_BDT;
+      if (s.commission_credited || s.status === 'approved') {
+        earnedFromSubs += amt;
+      } else if (s.status === 'pending') {
+        pendingFromSubs += amt;
+      }
+    });
+
+    let earnedFromOrders = 0;
+    let pendingFromOrders = 0;
+    myStaffOrders.forEach(o => {
+      const amt = o.staff_commission_amount ?? Math.round((o.amount || 0) * (STAFF_ORDER_COMMISSION_PERCENT / 100));
+      if (o.staff_commission_credited || o.status === 'verified' || o.status === 'completed') {
+        earnedFromOrders += amt;
+      } else if (o.status === 'pending') {
+        pendingFromOrders += amt;
+      }
+    });
+
+    const withdrawnPaid = myWithdrawals
+      .filter(w => w.status === 'completed')
+      .reduce((s, w) => s + (w.amount || 0), 0);
+    const withdrawnPending = myWithdrawals
+      .filter(w => w.status === 'pending')
+      .reduce((s, w) => s + (w.amount || 0), 0);
+
+    return {
+      earnedFromSubs,
+      pendingFromSubs,
+      earnedFromOrders,
+      pendingFromOrders,
+      totalEarned: earnedFromSubs + earnedFromOrders,
+      totalPending: pendingFromSubs + pendingFromOrders,
+      withdrawnPaid,
+      withdrawnPending
+    };
+  }, [mySubscriptions, myStaffOrders, myWithdrawals]);
+
+  interface DailyLedgerRow {
+    dateKey: string;
+    registrationsCount: number;
+    appointmentsCount: number;
+    labTestsCount: number;
+    labTestsCommission: number;
+    subscriptionsCount: number;
+    subscriptionsCommission: number;
+    productsCount: number;
+    productsCommission: number;
+    totalCommission: number;
+  }
+
+  const dailyLedgerRows = useMemo<DailyLedgerRow[]>(() => {
+    const map = new Map<string, DailyLedgerRow>();
+    const ensureRow = (dateKey: string) => {
+      const cleanKey = /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : todayKey;
+      if (!map.has(cleanKey)) {
+        map.set(cleanKey, {
+          dateKey: cleanKey,
+          registrationsCount: 0,
+          appointmentsCount: 0,
+          labTestsCount: 0,
+          labTestsCommission: 0,
+          subscriptionsCount: 0,
+          subscriptionsCommission: 0,
+          productsCount: 0,
+          productsCommission: 0,
+          totalCommission: 0
+        });
+      }
+      return map.get(cleanKey)!;
+    };
+
+    myReferredUsers.forEach(u => {
+      const k = extractDateKey({ created_at: u.created_at });
+      const row = ensureRow(k);
+      row.registrationsCount += 1;
+    });
+
+    myAppointments.forEach(app => {
+      const k = extractDateKey(app);
+      const row = ensureRow(k);
+      row.appointmentsCount += 1;
+    });
+
+    myStaffOrders.forEach(o => {
+      if (o.status === 'cancelled') return;
+      const k = extractDateKey({ created_at: o.created_at });
+      const row = ensureRow(k);
+      const comm = o.staff_commission_amount ?? Math.round((o.amount || 0) * (STAFF_ORDER_COMMISSION_PERCENT / 100));
+      if (o.order_type === 'lab_test') {
+        row.labTestsCount += 1;
+        row.labTestsCommission += comm;
+      } else {
+        row.productsCount += 1;
+        row.productsCommission += comm;
+      }
+      row.totalCommission += comm;
+    });
+
+    mySubscriptions.forEach(s => {
+      if (s.status === 'rejected') return;
+      const k = extractDateKey({ created_at: s.created_at });
+      const row = ensureRow(k);
+      const comm = s.commission_amount ?? STAFF_SUBSCRIPTION_COMMISSION_BDT;
+      row.subscriptionsCount += 1;
+      row.subscriptionsCommission += comm;
+      row.totalCommission += comm;
+    });
+
+    // Always ensure today's row exists so staff immediately sees Today's ledger
+    ensureRow(todayKey);
+
+    return Array.from(map.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [myReferredUsers, myAppointments, myStaffOrders, mySubscriptions, todayKey]);
+
+  const todayLedgerRow = useMemo(
+    () =>
+      dailyLedgerRows.find(r => r.dateKey === todayKey) || {
+        dateKey: todayKey,
+        registrationsCount: 0,
+        appointmentsCount: 0,
+        labTestsCount: 0,
+        labTestsCommission: 0,
+        subscriptionsCount: 0,
+        subscriptionsCommission: 0,
+        productsCount: 0,
+        productsCommission: 0,
+        totalCommission: 0
+      },
+    [dailyLedgerRows, todayKey]
+  );
+
+  const filteredDailyLedgerRows = useMemo(() => {
+    if (!dailyDateFilter) return dailyLedgerRows;
+    return dailyLedgerRows.filter(r => r.dateKey === dailyDateFilter);
+  }, [dailyLedgerRows, dailyDateFilter]);
+
+  const handleStaffWithdrawSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWdFeedback(null);
+    const numAmt = Number(wdAmount);
+
+    setIsSubmittingWd(true);
+    try {
+      const res = await submitStaffWithdrawalRequest(
+        { ...currentProfile, taka_balance: liveWalletBalance },
+        wdMethod,
+        wdAccount,
+        numAmt
+      );
+      if (!res.ok) {
+        setWdFeedback({ type: 'err', text: res.error || 'উইথড্র সম্পন্ন করা যায়নি।' });
+        return;
+      }
+      if (res.withdrawal) {
+        setLocallyCreatedWithdrawals(prev => [res.withdrawal!, ...prev]);
+      }
+      if (typeof res.newBalance === 'number') {
+        setLocalWalletBalanceOverride(res.newBalance);
+        onBalanceUpdated?.(res.newBalance);
+      }
+      setWdAmount('');
+      setWdFeedback({
+        type: 'ok',
+        text: `✓ আপনার ৳${numAmt} টাকার ${wdMethod === 'bkash' ? 'বিকাশ' : 'নগদ'} উইথড্র রিকোয়েস্ট (${wdAccount}) সফলভাবে জমা হয়েছে! অ্যাডমিন পেমেন্ট সম্পন্ন করলে আপনার নম্বরে টাকা পৌঁছে যাবে।`
+      });
+      if (onRefreshData) {
+        onRefreshData().catch(() => {});
+      }
+    } catch (err: any) {
+      console.error('Staff withdrawal submit error:', err);
+      setWdFeedback({ type: 'err', text: 'উইথড্র সাবমিট করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।' });
+    } finally {
+      setIsSubmittingWd(false);
     }
   };
 
@@ -1008,12 +1412,26 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         coupon_code: medAppliedCoupon ? medAppliedCoupon.code : undefined,
         coupon_discount_percent: medAppliedCoupon ? medAppliedCoupon.discount_percent : undefined,
         coupon_discount_amount: medDiscountAmount > 0 ? medDiscountAmount : undefined,
+        staff_commission_rate: STAFF_ORDER_COMMISSION_PERCENT,
+        staff_commission_amount: Math.round(discountedAmount * (STAFF_ORDER_COMMISSION_PERCENT / 100)),
+        staff_commission_credited: false,
         status: 'verified',
         created_at: new Date().toISOString()
       };
 
-      const docRef = await addDoc(collection(db, 'orders'), newOrder);
-      const savedOrder: Order = { ...newOrder, id: docRef.id };
+      const cleanMedOrder = Object.fromEntries(Object.entries(newOrder).filter(([, v]) => v !== undefined));
+      const docRef = await addDoc(collection(db, 'orders'), cleanMedOrder);
+      let savedOrder: Order = { ...newOrder, id: docRef.id };
+
+      // Credit 5% commission directly to staff wallet
+      const commRes = await creditOrderCommissionToStaff(docRef.id, savedOrder, profiles);
+      if (commRes.credited && commRes.amount > 0) {
+        savedOrder = { ...savedOrder, staff_commission_credited: true, staff_commission_amount: commRes.amount };
+        const updatedBal = liveWalletBalance + commRes.amount;
+        setLocalWalletBalanceOverride(updatedBal);
+        onBalanceUpdated?.(updatedBal);
+      }
+
       setLocallyCreatedOrders(prev => [savedOrder, ...prev]);
       setMedOrderSuccess(savedOrder);
       setMedCart([]);
@@ -1184,12 +1602,26 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         coupon_code: labAppliedCoupon ? labAppliedCoupon.code : undefined,
         coupon_discount_percent: labAppliedCoupon ? labAppliedCoupon.discount_percent : undefined,
         coupon_discount_amount: labDiscountAmount > 0 ? labDiscountAmount : undefined,
+        staff_commission_rate: STAFF_ORDER_COMMISSION_PERCENT,
+        staff_commission_amount: Math.round(discountedAmount * (STAFF_ORDER_COMMISSION_PERCENT / 100)),
+        staff_commission_credited: false,
         status: 'verified',
         created_at: new Date().toISOString()
       };
 
-      const docRef = await addDoc(collection(db, 'orders'), newOrder);
-      const savedOrder: Order = { ...newOrder, id: docRef.id };
+      const cleanLabOrder = Object.fromEntries(Object.entries(newOrder).filter(([, v]) => v !== undefined));
+      const docRef = await addDoc(collection(db, 'orders'), cleanLabOrder);
+      let savedOrder: Order = { ...newOrder, id: docRef.id };
+
+      // Credit 5% commission directly to staff wallet
+      const commRes = await creditOrderCommissionToStaff(docRef.id, savedOrder, profiles);
+      if (commRes.credited && commRes.amount > 0) {
+        savedOrder = { ...savedOrder, staff_commission_credited: true, staff_commission_amount: commRes.amount };
+        const updatedBal = liveWalletBalance + commRes.amount;
+        setLocalWalletBalanceOverride(updatedBal);
+        onBalanceUpdated?.(updatedBal);
+      }
+
       setLocallyCreatedOrders(prev => [savedOrder, ...prev]);
       setLabOrderSuccess(savedOrder);
       setLabCart([]);
@@ -1260,6 +1692,15 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('daily_wallet')}
+              className="text-xs bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-400/40 px-3 py-2 rounded-xl font-black flex items-center gap-1.5 transition-all cursor-pointer"
+              title="কমিশন ওয়ালেট ও বিকাশ/নগদ উইথড্র"
+            >
+              <Wallet size={14} className="text-emerald-300" />
+              <span>ওয়ালেট: ৳{liveWalletBalance}</span>
+            </button>
             <button
               onClick={handleManualRefresh}
               disabled={isRefreshing}
@@ -1355,6 +1796,36 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           </button>
 
           <button
+            onClick={() => setActiveTab('subscriptions')}
+            className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+              activeTab === 'subscriptions'
+                ? 'border-blue-400 text-blue-300 bg-slate-800/60'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <CreditCard size={14} />
+            সাবস্ক্রিপশন (৳৫০/টি)
+            <span className="bg-blue-500/20 text-blue-300 text-[10px] px-1.5 py-0.5 rounded-md font-mono">
+              {mySubscriptions.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('daily_wallet')}
+            className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+              activeTab === 'daily_wallet'
+                ? 'border-emerald-400 text-emerald-300 bg-slate-800/60'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Wallet size={14} />
+            ডেইলি হিসাব ও ওয়ালেট
+            <span className="bg-emerald-500 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-md font-mono font-black">
+              ৳{liveWalletBalance}
+            </span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('create_user')}
             className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
               activeTab === 'create_user'
@@ -1397,7 +1868,23 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
       {/* Top Quick KPI Strip + Admin-Assigned Staff Promo Banner */}
       <div className="max-w-7xl w-full mx-auto px-4 md:px-6 pt-4 space-y-3">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('daily_wallet')}
+            className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-3.5 rounded-2xl border border-emerald-500 shadow-sm hover:shadow-md transition-all text-left cursor-pointer col-span-2 lg:col-span-1"
+          >
+            <p className="text-[10px] font-black uppercase text-emerald-100 flex items-center gap-1">
+              <Wallet size={12} /> কমিশন ওয়ালেট ব্যালেন্স
+            </p>
+            <div className="flex items-baseline justify-between mt-1">
+              <span className="text-xl font-black text-white">৳{liveWalletBalance}</span>
+              <span className="text-[10px] font-black text-emerald-950 bg-amber-300 px-2 py-0.5 rounded-md">
+                উইথড্র করুন →
+              </span>
+            </div>
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveTab('appointments')}
@@ -1417,7 +1904,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
             onClick={() => setActiveTab('medicines')}
             className="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-sky-400 transition-all text-left cursor-pointer"
           >
-            <p className="text-[10px] font-black uppercase text-slate-400">ঔষধ ও অন্যান্য অর্ডার</p>
+            <p className="text-[10px] font-black uppercase text-slate-400">ঔষধ ও প্রডাক্ট (৫%)</p>
             <div className="flex items-baseline justify-between mt-1">
               <span className="text-xl font-black text-sky-700">
                 {myStaffOrders.filter(o => o.order_type !== 'lab_test').length} টি
@@ -1433,7 +1920,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
             onClick={() => setActiveTab('lab_tests')}
             className="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-indigo-400 transition-all text-left cursor-pointer"
           >
-            <p className="text-[10px] font-black uppercase text-slate-400">ল্যাব টেস্ট অর্ডার</p>
+            <p className="text-[10px] font-black uppercase text-slate-400">ল্যাব টেস্ট (৫%)</p>
             <div className="flex items-baseline justify-between mt-1">
               <span className="text-xl font-black text-indigo-700">
                 {myStaffOrders.filter(o => o.order_type === 'lab_test').length} টি
@@ -1446,14 +1933,14 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('my_orders')}
-            className="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-violet-400 transition-all text-left cursor-pointer"
+            onClick={() => setActiveTab('subscriptions')}
+            className="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-blue-400 transition-all text-left cursor-pointer"
           >
-            <p className="text-[10px] font-black uppercase text-slate-400">Admin প্রদত্ত প্রোমো কোড</p>
+            <p className="text-[10px] font-black uppercase text-slate-400">সাবস্ক্রিপশন (৳৫০/টি)</p>
             <div className="flex items-baseline justify-between mt-1">
-              <span className="text-xl font-black text-violet-700">{myAssignedPromos.length} টি</span>
-              <span className="text-[10px] font-black text-violet-600 bg-violet-50 px-2 py-0.5 rounded-md">
-                কোড দেখুন →
+              <span className="text-xl font-black text-blue-700">{mySubscriptions.length} টি</span>
+              <span className="text-[10px] font-black text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
+                প্যাকেজ করুন →
               </span>
             </div>
           </button>
@@ -3876,6 +4363,668 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {/* TAB: FIELD SUBSCRIPTION PACKAGE SELLING (৳50/PACKAGE COMMISSION) */}
+        {activeTab === 'subscriptions' && (
+          <div className="space-y-6 animate-in fade-in">
+            <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-violet-900 text-white p-6 rounded-[32px] shadow-lg flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <span className="bg-amber-400 text-slate-950 font-black text-[10px] uppercase px-3 py-1 rounded-full inline-flex items-center gap-1.5 mb-2">
+                  <CreditCard size={12} /> ফিল্ড সাবস্ক্রিপশন ও ৳৫০ ফ্ল্যাট কমিশন
+                </span>
+                <h2 className="text-xl font-black text-white">
+                  💳 রোগীর হেলথ কার্ড সাবস্ক্রিপশন প্যাকেজ করান
+                </h2>
+                <p className="text-xs text-indigo-100 font-medium mt-1">
+                  আপনার স্টাফ কোড ({myStaffCode || 'N/A'}) দিয়ে প্রতিটি অনুমোদিত সাবস্ক্রিপশন প্যাকেজ থেকে আপনি সরাসরি <strong className="text-amber-300">৳৫০ টাকা</strong> কমিশন পাবেন!
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="bg-white/10 border border-white/15 px-4 py-2 rounded-2xl text-center">
+                  <p className="text-[10px] text-indigo-200 font-bold">মোট প্যাকেজ</p>
+                  <p className="text-lg font-black text-white">{mySubscriptions.length} টি</p>
+                </div>
+                <div className="bg-emerald-500/20 border border-emerald-400/40 px-4 py-2 rounded-2xl text-center">
+                  <p className="text-[10px] text-emerald-200 font-bold">প্যাকেজ কমিশন</p>
+                  <p className="text-lg font-black text-amber-300">৳{commissionStats.earnedFromSubs}</p>
+                </div>
+              </div>
+            </div>
+
+            {subSuccess && (
+              <div className="bg-emerald-50 border-2 border-emerald-300 p-5 rounded-[28px] space-y-2 shadow-sm">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-black text-emerald-900 flex items-center gap-2">
+                    <CheckCircle2 className="text-emerald-600" size={18} /> সাবস্ক্রিপশন আবেদন সফলভাবে জমা হয়েছে!
+                  </h4>
+                  <button onClick={() => setSubSuccess(null)} className="text-xs font-bold text-slate-400 hover:text-slate-600">
+                    ✕
+                  </button>
+                </div>
+                <div className="bg-white p-3.5 rounded-2xl border border-emerald-200 grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                  <p><strong>কার্ড নং:</strong> <span className="font-mono font-black text-blue-700">{subSuccess.card_number}</span></p>
+                  <p><strong>গ্রাহক:</strong> {subSuccess.user_name} ({subSuccess.user_phone})</p>
+                  <p><strong>প্ল্যান:</strong> {subSuccess.plan_name} ({subSuccess.duration_years} বছর)</p>
+                  <p><strong>আপনার কমিশন:</strong> <span className="text-emerald-700 font-black">৳৫০ (অ্যাডমিন অনুমোদনে ওয়ালেটে যোগ হবে)</span></p>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Subscription Application Form */}
+              <div className="lg:col-span-6 bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm space-y-4">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-3">
+                  <PlusCircle className="text-blue-600" size={18} /> নতুন সাবস্ক্রিপশন প্যাকেজ ফর্ম
+                </h3>
+
+                {subError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold rounded-xl flex items-center gap-2">
+                    <AlertCircle size={15} /> {subError}
+                  </div>
+                )}
+
+                <form onSubmit={handleSubmitFieldSubscription} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black text-slate-500 uppercase">১. প্যাকেজ নির্বাচন করুন</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {SUBSCRIPTION_PLANS.map(p => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setSubPlanType(p.id)}
+                          className={`p-3 rounded-2xl border-2 text-left transition-all cursor-pointer ${
+                            subPlanType === p.id
+                              ? 'border-blue-600 bg-blue-50 text-blue-950'
+                              : 'border-slate-200 bg-slate-50 text-slate-600'
+                          }`}
+                        >
+                          <p className="text-xs font-black leading-snug">{p.title}</p>
+                          <p className="text-[10px] font-bold text-blue-600 mt-1">{p.badge}</p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black text-slate-500 uppercase">২. মেয়াদ</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(SUBSCRIPTION_PLANS.find(p => p.id === subPlanType) || SUBSCRIPTION_PLANS[0]).pricing.map(pr => (
+                        <button
+                          key={pr.durationYears}
+                          type="button"
+                          onClick={() => setSubDuration(pr.durationYears as 3 | 5)}
+                          className={`p-2.5 rounded-2xl border-2 text-center transition-all cursor-pointer ${
+                            subDuration === pr.durationYears
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-950 font-black'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 font-bold'
+                          }`}
+                        >
+                          <div className="text-xs font-black">{pr.durationYears} বছর মেয়াদ</div>
+                          <div className="text-sm font-extrabold text-emerald-600">৳{pr.price}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-black text-slate-600 block mb-1">গ্রাহকের নাম *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="পূর্ণ নাম লিখুন"
+                        value={subCustName}
+                        onChange={e => setSubCustName(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-600 focus:bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black text-slate-600 block mb-1">মোবাইল নম্বর *</label>
+                      <input
+                        type="tel"
+                        required
+                        maxLength={11}
+                        placeholder="017xxxxxxxx"
+                        value={subCustPhone}
+                        onChange={e => setSubCustPhone(e.target.value.replace(/[^0-9]/g, ''))}
+                        className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold font-mono outline-none focus:border-blue-600 focus:bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-black text-slate-600 block mb-1">জেলা</label>
+                      <input
+                        type="text"
+                        value={subCustDistrict}
+                        onChange={e => setSubCustDistrict(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-600 focus:bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black text-slate-600 block mb-1">ঠিকানা / গ্রাম</label>
+                      <input
+                        type="text"
+                        placeholder="গ্রাম / পাড়া / উপজেলা"
+                        value={subCustAddress}
+                        onChange={e => setSubCustAddress(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-600 focus:bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="bg-amber-50 p-3.5 rounded-2xl border border-amber-200 space-y-2.5">
+                    <p className="text-[11px] font-black text-amber-900">
+                      পেমেন্ট নম্বর: বিকাশ/রকেট (01518395772) | নগদ (01846800973)
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['bkash', 'nagad', 'rocket'] as const).map(m => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setSubPayMethod(m)}
+                          className={`py-2 rounded-xl border text-xs font-black cursor-pointer ${
+                            subPayMethod === m ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {m === 'bkash' ? '🌸 বিকাশ' : m === 'nagad' ? '🍊 নগদ' : '🚀 রকেট'}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="tel"
+                        required
+                        maxLength={11}
+                        placeholder="প্রেরক নম্বর *"
+                        value={subSenderPhone}
+                        onChange={e => setSubSenderPhone(e.target.value.replace(/[^0-9]/g, ''))}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold font-mono outline-none"
+                      />
+                      <input
+                        type="text"
+                        required
+                        placeholder="পেমেন্ট TrxID *"
+                        value={subTrxId}
+                        onChange={e => setSubTrxId(e.target.value.toUpperCase())}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-black font-mono uppercase outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="bg-violet-50 border border-violet-200 p-3 rounded-xl flex items-center justify-between text-xs">
+                    <span className="font-bold text-violet-900">আপনার স্টাফ আইডি ও কমিশন:</span>
+                    <span className="font-black text-emerald-700 font-mono">{myStaffCode || 'STAFF'} (+৳৫০)</span>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmittingSub}
+                    className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs py-3.5 rounded-2xl shadow-md transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isSubmittingSub ? 'সাবমিট হচ্ছে...' : '✓ সাবস্ক্রিপশন প্যাকেজ সাবমিট করুন (+৳৫০ কমিশন)'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Staff Subscriptions List */}
+              <div className="lg:col-span-6 bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h3 className="text-base font-black text-slate-900">
+                    📋 আমার রেফারকৃত সাবস্ক্রিপশন ({mySubscriptions.length} টি)
+                  </h3>
+                  <span className="text-[11px] font-black text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                    প্রতিটি অনুমোদিত প্যাকেজ = +৳৫০
+                  </span>
+                </div>
+
+                {mySubscriptions.length === 0 ? (
+                  <div className="py-14 text-center text-xs text-slate-400 font-bold border border-dashed border-slate-200 rounded-2xl">
+                    আপনার কোড দিয়ে এখনো কোনো সাবস্ক্রিপশন প্যাকেজ করা হয়নি।
+                  </div>
+                ) : (
+                  <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1 no-scrollbar">
+                    {mySubscriptions.map(sub => {
+                      const isApp = sub.status === 'approved';
+                      const isRej = sub.status === 'rejected';
+                      return (
+                        <div
+                          key={sub.id}
+                          className={`p-4 rounded-2xl border space-y-2 ${
+                            isApp
+                              ? 'bg-emerald-50/40 border-emerald-200'
+                              : isRej
+                              ? 'bg-rose-50/40 border-rose-200'
+                              : 'bg-amber-50/40 border-amber-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="font-mono text-[11px] font-black bg-slate-900 text-white px-2.5 py-0.5 rounded-lg">
+                              {sub.card_number}
+                            </span>
+                            <span
+                              className={`text-[10px] font-black px-2.5 py-0.5 rounded-full border ${
+                                isApp
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : isRej
+                                  ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                  : 'bg-amber-100 text-amber-800 border-amber-300'
+                              }`}
+                            >
+                              {isApp
+                                ? '✓ অনুমোদিত • +৳৫০ ওয়ালেটে যুক্ত'
+                                : isRej
+                                ? '✕ বাতিল'
+                                : '⏳ অ্যাডমিন অনুমোদন পেন্ডিং (+৳৫০)'}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-xs">
+                            <div>
+                              <p className="font-black text-slate-900">{sub.user_name}</p>
+                              <p className="text-[11px] text-slate-500 font-mono">{sub.user_phone}</p>
+                            </div>
+                            <div className="text-right">
+                              <p className="font-black text-blue-700">{sub.plan_name}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {sub.duration_years} বছর • ফি: ৳{sub.fee} • {new Date(sub.created_at).toLocaleDateString('bn-BD')}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: DAILY LEDGER (ডেইলি হিসাব), COMMISSION GUIDE & BKASH/NAGAD WALLET WITHDRAWAL */}
+        {activeTab === 'daily_wallet' && (
+          <div className="space-y-6 animate-in fade-in">
+            {/* Hero Wallet Overview */}
+            <div className="bg-gradient-to-br from-slate-900 via-emerald-950 to-teal-900 text-white p-6 sm:p-7 rounded-[32px] shadow-xl space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <span className="bg-emerald-400/20 text-emerald-200 border border-emerald-400/30 font-black text-[10px] uppercase px-3 py-1 rounded-full inline-flex items-center gap-1.5 mb-2">
+                    <Wallet size={12} /> ফিল্ড কর্মী কমিশন ওয়ালেট ও ডেইলি হিসাব
+                  </span>
+                  <h2 className="text-2xl font-black text-white">
+                    💰 আপনার কমিশন ওয়ালেট: <span className="text-amber-300">৳{liveWalletBalance} টাকা</span>
+                  </h2>
+                  <p className="text-xs text-emerald-100/80 font-medium mt-1">
+                    সাবস্ক্রিপশন (৳৫০/টি) + সকল প্রডাক্ট, টেস্ট ও সার্ভিস (৫%) — যেকোনো সময় বিকাশ বা নগদে টাকা তুলুন!
+                  </p>
+                </div>
+                <div className="bg-white/10 border border-white/15 px-4 py-2.5 rounded-2xl text-xs space-y-0.5">
+                  <p className="text-emerald-200 font-bold">স্টাফ প্রোফাইল আইডি / কোড:</p>
+                  <p className="font-mono font-black text-base text-white">{myStaffCode || currentProfile.id}</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white/10 backdrop-blur-xs p-3.5 rounded-2xl border border-white/10">
+                  <p className="text-[10px] text-emerald-200 font-bold uppercase">উত্তোলনযোগ্য ব্যালেন্স</p>
+                  <p className="text-xl font-black text-amber-300 mt-0.5">৳{liveWalletBalance}</p>
+                </div>
+                <div className="bg-white/10 backdrop-blur-xs p-3.5 rounded-2xl border border-white/10">
+                  <p className="text-[10px] text-emerald-200 font-bold uppercase">মোট অর্জিত কমিশন</p>
+                  <p className="text-xl font-black text-white mt-0.5">৳{commissionStats.totalEarned}</p>
+                  <p className="text-[10px] text-emerald-200/80">
+                    প্যাকেজ: ৳{commissionStats.earnedFromSubs} | অর্ডার: ৳{commissionStats.earnedFromOrders}
+                  </p>
+                </div>
+                <div className="bg-white/10 backdrop-blur-xs p-3.5 rounded-2xl border border-white/10">
+                  <p className="text-[10px] text-amber-200 font-bold uppercase">পেন্ডিং কমিশন</p>
+                  <p className="text-xl font-black text-amber-200 mt-0.5">৳{commissionStats.totalPending}</p>
+                  <p className="text-[10px] text-amber-100/70">ভেরিফিকেশনের পর ওয়ালেটে যুক্ত হবে</p>
+                </div>
+                <div className="bg-white/10 backdrop-blur-xs p-3.5 rounded-2xl border border-white/10">
+                  <p className="text-[10px] text-cyan-200 font-bold uppercase">মোট উইথড্র (বিকাশ/নগদ)</p>
+                  <p className="text-xl font-black text-cyan-200 mt-0.5">৳{commissionStats.withdrawnPaid}</p>
+                  {commissionStats.withdrawnPending > 0 && (
+                    <p className="text-[10px] text-amber-300">অপেক্ষমান: ৳{commissionStats.withdrawnPending}</p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Withdraw Form + Commission Workflow Explanation */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Anytime bKash / Nagad Withdraw Form */}
+              <div className="lg:col-span-5 bg-white p-6 rounded-[32px] border-2 border-emerald-200 shadow-sm space-y-4">
+                <div className="border-b border-slate-100 pb-3">
+                  <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                    <ArrowUpRight className="text-emerald-600" size={18} /> বিকাশ / নগদে কমিশন উইথড্র করুন
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-bold mt-0.5">
+                    সর্বনিম্ন ৳{STAFF_MIN_WITHDRAWAL_BDT} হলেই দিন-রাত যেকোনো সময় আপনার পার্সোনাল নম্বরে টাকা তুলতে পারবেন।
+                  </p>
+                </div>
+
+                {wdFeedback && (
+                  <div
+                    className={`p-3.5 rounded-2xl text-xs font-bold border flex items-start gap-2 ${
+                      wdFeedback.type === 'ok'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                        : 'bg-rose-50 text-rose-700 border-rose-200'
+                    }`}
+                  >
+                    {wdFeedback.type === 'ok' ? <CheckCircle2 size={16} className="shrink-0 mt-0.5" /> : <AlertCircle size={16} className="shrink-0 mt-0.5" />}
+                    <span>{wdFeedback.text}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleStaffWithdrawSubmit} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black text-slate-600 uppercase">পেমেন্ট মেথড নির্বাচন করুন</label>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setWdMethod('bkash')}
+                        className={`py-3 rounded-2xl border-2 text-xs font-black transition-all cursor-pointer ${
+                          wdMethod === 'bkash'
+                            ? 'bg-pink-600 text-white border-pink-600 shadow-sm'
+                            : 'bg-pink-50/40 text-pink-700 border-pink-200'
+                        }`}
+                      >
+                        🌸 বিকাশ (bKash)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWdMethod('nagad')}
+                        className={`py-3 rounded-2xl border-2 text-xs font-black transition-all cursor-pointer ${
+                          wdMethod === 'nagad'
+                            ? 'bg-orange-600 text-white border-orange-600 shadow-sm'
+                            : 'bg-orange-50/40 text-orange-700 border-orange-200'
+                        }`}
+                      >
+                        🍊 নগদ (Nagad)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-black text-slate-600 uppercase block mb-1">
+                      আপনার {wdMethod === 'bkash' ? 'বিকাশ' : 'নগদ'} পার্সোনাল নম্বর *
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      maxLength={11}
+                      placeholder="017xxxxxxxx"
+                      value={wdAccount}
+                      onChange={e => setWdAccount(e.target.value.replace(/[^0-9]/g, ''))}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-black outline-none focus:border-emerald-600 focus:bg-white"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-black text-slate-600 uppercase">টাকার পরিমাণ (৳) *</label>
+                      <span className="text-[10px] font-bold text-emerald-700">বর্তমান ব্যালেন্স: ৳{liveWalletBalance}</span>
+                    </div>
+                    <input
+                      type="number"
+                      required
+                      min={STAFF_MIN_WITHDRAWAL_BDT}
+                      max={Math.max(STAFF_MIN_WITHDRAWAL_BDT, liveWalletBalance)}
+                      placeholder={`সর্বনিম্ন ${STAFF_MIN_WITHDRAWAL_BDT} টাকা`}
+                      value={wdAmount}
+                      onChange={e => setWdAmount(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-black outline-none focus:border-emerald-600 focus:bg-white"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {[50, 100, 200, 500].map(preset => (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={liveWalletBalance < preset}
+                          onClick={() => setWdAmount(String(preset))}
+                          className="text-[10px] font-black px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          ৳{preset}
+                        </button>
+                      ))}
+                      {liveWalletBalance >= STAFF_MIN_WITHDRAWAL_BDT && (
+                        <button
+                          type="button"
+                          onClick={() => setWdAmount(String(liveWalletBalance))}
+                          className="text-[10px] font-black px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 hover:bg-emerald-200 cursor-pointer"
+                        >
+                          সম্পূর্ণ (৳{liveWalletBalance})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmittingWd || liveWalletBalance < STAFF_MIN_WITHDRAWAL_BDT}
+                    className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-xs py-3.5 rounded-2xl shadow-md transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isSubmittingWd
+                      ? 'উইথড্র রিকোয়েস্ট পাঠানো হচ্ছে...'
+                      : `✓ ${wdMethod === 'bkash' ? 'বিকাশে' : 'নগদে'} টাকা উইথড্র কনফার্ম করুন`}
+                  </button>
+                </form>
+              </div>
+
+              {/* How Commission Works Step-by-Step Guide */}
+              <div className="lg:col-span-7 bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm space-y-4">
+                <div className="border-b border-slate-100 pb-3">
+                  <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                    <Info className="text-indigo-600" size={18} /> কিভাবে কমিশন আপনার ওয়ালেটে যুক্ত হবে ও টাকা তুলবেন?
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-bold mt-0.5">
+                    সম্পূর্ণ স্বয়ংক্রিয় ও স্বচ্ছ কমিশন হিসাব পদ্ধতি:
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-1.5">
+                    <span className="inline-block text-[10px] font-black bg-blue-600 text-white px-2.5 py-0.5 rounded-full">
+                      ধাপ ১ • সাবস্ক্রিপশন (৳৫০ ফিক্সড)
+                    </span>
+                    <p className="font-black text-slate-900">প্রতিটি হেলথ কার্ডে ৳৫০ টাকা</p>
+                    <p className="text-[11px] text-slate-600 leading-relaxed font-medium">
+                      ফিল্ড থেকে আপনার স্টাফ কোড (<strong>{myStaffCode || 'ID'}</strong>) দিয়ে কোনো গ্রাহক ৩ বা ৫ বছরের সাবস্ক্রিপশন প্যাকেজ নিলে অ্যাডমিন অনুমোদনের সাথে সাথেই <strong>৳৫০ টাকা</strong> আপনার ওয়ালেটে যুক্ত হবে।
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-1.5">
+                    <span className="inline-block text-[10px] font-black bg-indigo-600 text-white px-2.5 py-0.5 rounded-full">
+                      ধাপ ২ • পণ্য ও টেস্ট (৫% কমিশন)
+                    </span>
+                    <p className="font-black text-slate-900">সকল প্রডাক্ট, টেস্ট ও সার্ভিসে ৫%</p>
+                    <p className="text-[11px] text-slate-600 leading-relaxed font-medium">
+                      আপনার আইডি বা রেফারেল কোড দিয়ে যেকোনো ঔষধ, মেডিকেল এক্সেসরিজ, ল্যাব টেস্ট বা হোম সার্ভিস অর্ডার ভেরিফাই/কনফার্ম হওয়ার সাথে সাথেই অর্ডার মূল্যের <strong>৫% টাকা</strong> ওয়ালেটে যুক্ত হবে।
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-violet-50/70 border border-violet-200 space-y-1.5">
+                    <span className="inline-block text-[10px] font-black bg-violet-600 text-white px-2.5 py-0.5 rounded-full">
+                      ধাপ ৩ • ডেইলি কাজের হিসাব
+                    </span>
+                    <p className="font-black text-slate-900">প্রতিদিনের হিসাব আলাদাভাবে সেভ থাকে</p>
+                    <p className="text-[11px] text-slate-600 leading-relaxed font-medium">
+                      কতজন রোগী রেফার করলেন, কতজন টেস্ট করাল, কতজন নতুন রেজিস্ট্রেশন করল ও কতগুলো প্যাকেজ হলো — সবকিছুর <strong>ডেইলি হিসাব</strong> নিচে তারিখ অনুযায়ী জমা থাকবে।
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-1.5">
+                    <span className="inline-block text-[10px] font-black bg-emerald-600 text-white px-2.5 py-0.5 rounded-full">
+                      ধাপ ৪ • যেকোনো সময় উইথড্র
+                    </span>
+                    <p className="font-black text-slate-900">বিকাশ ও নগদ নম্বরে উত্তোলন</p>
+                    <p className="text-[11px] text-slate-600 leading-relaxed font-medium">
+                      ওয়ালেটে কমপক্ষে <strong>৳{STAFF_MIN_WITHDRAWAL_BDT} টাকা</strong> জমলেই পাশের ফর্মে আপনার বিকাশ বা নগদ নম্বর দিয়ে যেকোনো সময় উইথড্র রিকোয়েস্ট পাঠাতে পারবেন।
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* TODAY'S SUMMARY + DATE-WISE DAILY ACTIVITY LEDGER (ডেইলি হিসাব) */}
+            <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                    <TrendingUp className="text-teal-600" size={20} /> আমার ফিল্ড কাজের ডেইলি হিসাব (তারিখ অনুযায়ী)
+                  </h3>
+                  <p className="text-xs text-slate-500 font-bold mt-0.5">
+                    আজ ({formatBnDateHeader(todayKey)}): রেজিস্ট্রেশন {todayLedgerRow.registrationsCount} জন • রোগী রেফার {todayLedgerRow.appointmentsCount} জন • টেস্ট {todayLedgerRow.labTestsCount} টি • সাবস্ক্রিপশন {todayLedgerRow.subscriptionsCount} টি • পণ্য/সার্ভিস {todayLedgerRow.productsCount} টি
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDailyDateFilter(todayKey)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                      dailyDateFilter === todayKey
+                        ? 'bg-teal-600 text-white border-teal-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    আজকের হিসাব
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDailyDateFilter('')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                      dailyDateFilter === ''
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    সকল দিন
+                  </button>
+                  <input
+                    type="date"
+                    value={dailyDateFilter}
+                    onChange={e => setDailyDateFilter(e.target.value)}
+                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-teal-600"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-2xl border border-slate-100">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-100 text-[10px] uppercase tracking-wider font-black text-slate-500">
+                    <tr>
+                      <th className="py-3 px-4">তারিখ</th>
+                      <th className="py-3 px-3 text-center">নতুন রেজিস্ট্রেশন</th>
+                      <th className="py-3 px-3 text-center">রোগী রেফার/সিরিয়াল</th>
+                      <th className="py-3 px-3 text-center">ল্যাব টেস্ট (৫%)</th>
+                      <th className="py-3 px-3 text-center">সাবস্ক্রিপশন (৳৫০×)</th>
+                      <th className="py-3 px-3 text-center">পণ্য ও সার্ভিস (৫%)</th>
+                      <th className="py-3 px-4 text-right">ঐ দিনের মোট কমিশন</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-bold">
+                    {filteredDailyLedgerRows.map(row => {
+                      const isToday = row.dateKey === todayKey;
+                      return (
+                        <tr key={row.dateKey} className={isToday ? 'bg-emerald-50/40' : 'hover:bg-slate-50/60'}>
+                          <td className="py-3.5 px-4 text-slate-900 whitespace-nowrap">
+                            <span className="font-mono text-[11px] font-black">{row.dateKey}</span>
+                            {isToday && (
+                              <span className="ml-2 text-[9px] bg-emerald-600 text-white px-2 py-0.5 rounded-full">
+                                আজ
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3 text-center text-blue-700">{row.registrationsCount} জন</td>
+                          <td className="py-3.5 px-3 text-center text-teal-700">{row.appointmentsCount} জন</td>
+                          <td className="py-3.5 px-3 text-center text-indigo-700">
+                            {row.labTestsCount} টি{' '}
+                            {row.labTestsCommission > 0 && (
+                              <span className="text-[10px] text-emerald-700 font-mono">(+৳{row.labTestsCommission})</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3 text-center text-amber-700">
+                            {row.subscriptionsCount} টি{' '}
+                            {row.subscriptionsCommission > 0 && (
+                              <span className="text-[10px] text-emerald-700 font-mono">(+৳{row.subscriptionsCommission})</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3 text-center text-sky-700">
+                            {row.productsCount} টি{' '}
+                            {row.productsCommission > 0 && (
+                              <span className="text-[10px] text-emerald-700 font-mono">(+৳{row.productsCommission})</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-black text-emerald-700 font-mono">
+                            +৳{row.totalCommission}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Staff Withdrawal History */}
+            <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm space-y-4">
+              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                <Clock className="text-pink-600" size={18} /> আমার বিকাশ / নগদ উইথড্র হিস্ট্রি ({myWithdrawals.length} টি)
+              </h3>
+              {myWithdrawals.length === 0 ? (
+                <p className="text-xs text-slate-400 font-bold text-center py-8 border border-dashed border-slate-200 rounded-2xl">
+                  এখনো কোনো উইথড্র রিকোয়েস্ট পাঠানো হয়নি।
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {myWithdrawals.map(wd => (
+                    <div
+                      key={wd.id}
+                      className="p-4 rounded-2xl bg-slate-50 border border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`px-2.5 py-1 rounded-xl text-[10px] font-black uppercase ${
+                            wd.method === 'bkash' ? 'bg-pink-100 text-pink-700' : 'bg-orange-100 text-orange-700'
+                          }`}
+                        >
+                          {wd.method === 'bkash' ? '🌸 bKash' : '🍊 Nagad'}
+                        </span>
+                        <div>
+                          <p className="font-mono font-black text-slate-900">{wd.account_number}</p>
+                          <p className="text-[10px] text-slate-400 font-bold">
+                            {wd.created_at ? new Date(wd.created_at).toLocaleString('bn-BD') : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className="text-sm font-black text-emerald-700">৳{wd.amount}</span>
+                        <span
+                          className={`text-[10px] font-black px-2.5 py-1 rounded-full ${
+                            wd.status === 'completed'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : wd.status === 'rejected'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {wd.status === 'completed'
+                            ? '✓ পেমেন্ট সম্পন্ন'
+                            : wd.status === 'rejected'
+                            ? '✕ বাতিল (রিফান্ড)'
+                            : '⏳ অপেক্ষমান'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
