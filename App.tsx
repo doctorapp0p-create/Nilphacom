@@ -70,7 +70,7 @@ import { EmployeePortal } from './src/components/EmployeePortal';
 import { AdminBackupExportSection } from './src/components/AdminBackupExportSection';
 import { buildOrderWhatsAppMessage, buildWhatsAppHref, getOrderBreakdown } from './src/utils/orderWhatsApp';
 import { creditOrderCommissionToStaff, reverseOrderCommissionForStaff, resolveEmployeeProfile, STAFF_ORDER_COMMISSION_PERCENT } from './src/services/staffCommissionService';
-import { Share2, Bot, Video, Microscope, Ambulance, Star, ShieldCheck, Zap, MessageSquare, ArrowRight, X, Download, Smartphone, Stethoscope, Percent, MapPin, Calendar, Clock, Phone, BadgeCheck, Search, ChevronRight, FileText, Youtube, User, HelpCircle, Wallet, LogOut, Gift, Building, HeartHandshake, Baby, Heart, CreditCard, Plus, CheckCircle2, AlertCircle, RefreshCw, Tag, Camera, Database, Copy, Check } from 'lucide-react';
+import { Share2, Bot, Video, Microscope, Ambulance, Star, ShieldCheck, Zap, MessageSquare, ArrowRight, X, Download, Smartphone, Stethoscope, Percent, MapPin, Calendar, Clock, Phone, BadgeCheck, Search, ChevronRight, FileText, Youtube, User, HelpCircle, Wallet, LogOut, Gift, Building, HeartHandshake, Baby, Heart, CreditCard, Plus, CheckCircle2, AlertCircle, RefreshCw, Tag, Camera, Database, Copy, Check, Pill, Package, Edit3 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 const WHATSAPP_NUMBER = '8801352669100';
@@ -4104,6 +4104,20 @@ export default function App() {
   const [lastSubmittedOrder, setLastSubmittedOrder] = useState<Order | null>(null);
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [expandedPatientOrderPreviewId, setExpandedPatientOrderPreviewId] = useState<string | null>(null);
+  const [profileHistoryTab, setProfileHistoryTab] = useState<'overview' | 'appointments' | 'orders' | 'prescriptions'>('overview');
+  const [profileAppFilter, setProfileAppFilter] = useState<'all' | 'upcoming' | 'visited'>('all');
+  const [profileOrderFilter, setProfileOrderFilter] = useState<'all' | 'medicine_product' | 'test_service'>('all');
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [isSavingProfileEdit, setIsSavingProfileEdit] = useState(false);
+  const [editProfileData, setEditProfileData] = useState({
+    full_name: '',
+    phone: '',
+    district: '',
+    upazila: '',
+    union: '',
+    village: ''
+  });
+  const [userSubscriptionsList, setUserSubscriptionsList] = useState<Subscription[]>([]);
   const [selectedTestHospital, setSelectedTestHospital] = useState<string>('none');
   const [paymentMethod, setPaymentMethod] = useState<'bkash' | 'nagad' | null>(null);
   const [paymentType, setPaymentType] = useState<'online' | 'offline'>('online');
@@ -4114,10 +4128,17 @@ export default function App() {
   const [allPharmacyStores, setAllPharmacyStores] = useState<PharmacyStore[]>([]);
   const [appliedShopCommission, setAppliedShopCommission] = useState<PharmacyStore | null>(null);
   const [selectedOrderPharmacyId, setSelectedOrderPharmacyId] = useState<string>('');
+  const [orderStaffRefCode, setOrderStaffRefCode] = useState<string>(() => (localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase());
   const [couponCodeInput, setCouponCodeInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [couponError, setCouponError] = useState('');
   const [couponSuccess, setCouponSuccess] = useState('');
+
+  useEffect(() => {
+    if (profile?.referred_by_code && !orderStaffRefCode) {
+      setOrderStaffRefCode(profile.referred_by_code.trim().toUpperCase());
+    }
+  }, [profile?.referred_by_code]);
 
   const handleApplyCoupon = (overrideCode?: string) => {
     setCouponError('');
@@ -4138,7 +4159,7 @@ export default function App() {
         id: `shop_coupon_${matchedShop.id}`,
         code,
         discount_percent: shopDiscountPct,
-        title: `${matchedShop.shop_name} স্টোর কুপন (৫% দোকান কমিশন)`,
+        title: `${matchedShop.shop_name} অনুমোদিত স্টোর কুপন`,
         applicable_to: 'all',
         is_active: true
       };
@@ -4147,8 +4168,8 @@ export default function App() {
       setSelectedOrderPharmacyId(matchedShop.id);
       setCouponSuccess(
         shopDiscountPct > 0
-          ? `🏪 "${matchedShop.shop_name}" কুপন (${code}) যুক্ত হয়েছে! আপনি ${shopDiscountPct}% ছাড় পেয়েছেন এবং দোকান ৫% কমিশন পাবে।`
-          : `🏪 "${matchedShop.shop_name}" কোড (${code}) যুক্ত হয়েছে! এই পণ্যে দোকান ৫% কমিশন পাবে।`
+          ? `🏪 "${matchedShop.shop_name}" কুপন (${code}) যুক্ত হয়েছে! আপনি ${shopDiscountPct}% ছাড় পেয়েছেন।`
+          : `🏪 "${matchedShop.shop_name}" কোড (${code}) সফলভাবে যুক্ত হয়েছে!`
       );
       return;
     }
@@ -4606,7 +4627,8 @@ export default function App() {
                   status: 'active',
                   referral_code: refCode,
                   reward_points: 0,
-                  taka_balance: 0
+                  taka_balance: 0,
+                  created_at: new Date().toISOString()
                 };
                 
                 // Check if there was a referredByCode prefilled in localStorage
@@ -6494,11 +6516,35 @@ export default function App() {
       console.warn("Admin fetch subscriptions error:", e);
     }
 
-    // Keep logged-in profile wallet balance synced from fresh rawProfiles
+    // Keep logged-in profile wallet balance, role permissions & status synced from fresh rawProfiles
     if (profile?.id && rawProfiles.length > 0) {
       const freshSelf = rawProfiles.find(rp => rp.id === profile.id);
-      if (freshSelf && typeof freshSelf.taka_balance === 'number' && freshSelf.taka_balance !== profile.taka_balance) {
-        setProfile(prev => (prev ? { ...prev, taka_balance: freshSelf.taka_balance, reward_points: freshSelf.reward_points } : prev));
+      if (freshSelf) {
+        const nextBalance = typeof freshSelf.taka_balance === 'number' ? freshSelf.taka_balance : profile.taka_balance;
+        const nextPoints = typeof freshSelf.reward_points === 'number' ? freshSelf.reward_points : profile.reward_points;
+        const permsChanged = JSON.stringify(freshSelf.permissions || {}) !== JSON.stringify(profile.permissions || {});
+        if (
+          nextBalance !== profile.taka_balance ||
+          nextPoints !== profile.reward_points ||
+          freshSelf.status !== profile.status ||
+          freshSelf.designation !== profile.designation ||
+          freshSelf.referral_code !== profile.referral_code ||
+          permsChanged
+        ) {
+          setProfile(prev =>
+            prev
+              ? {
+                  ...prev,
+                  taka_balance: nextBalance,
+                  reward_points: nextPoints,
+                  permissions: freshSelf.permissions,
+                  status: freshSelf.status || prev.status,
+                  designation: freshSelf.designation ?? prev.designation,
+                  referral_code: freshSelf.referral_code ?? prev.referral_code
+                }
+              : prev
+          );
+        }
       }
     }
   };
@@ -6761,22 +6807,68 @@ export default function App() {
       console.error("Orders fetch error:", err);
     }
 
-    // 3. Fetch user appointments
+    // 3. Fetch user appointments (by patient_id AND by patient_phone so staff/doctor-booked serials also appear)
     try {
+      const uid = user.uid || user.id;
+      const appMap = new Map<string, any>();
       const appQuery = query(
         collection(db, 'appointments'),
-        where('patient_id', '==', user.uid || user.id)
+        where('patient_id', '==', uid)
       );
       const appSnap = await getDocs(appQuery);
-      const apps = appSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      appSnap.docs.forEach(d => appMap.set(d.id, { id: d.id, ...d.data() }));
+
+      const cleanUserPhone = (profile?.phone || '').trim();
+      if (cleanUserPhone) {
+        try {
+          const appByPhoneSnap = await getDocs(
+            query(collection(db, 'appointments'), where('patient_phone', '==', cleanUserPhone))
+          );
+          appByPhoneSnap.docs.forEach(d => {
+            if (!appMap.has(d.id)) {
+              appMap.set(d.id, { id: d.id, ...d.data() });
+            }
+          });
+        } catch (phoneAppErr) {
+          console.warn('Appointments by phone query fallback:', phoneAppErr);
+        }
+      }
+
+      const apps = Array.from(appMap.values());
       apps.sort((a: any, b: any) => {
-        const tA = getTimestampMs(a.created_at);
-        const tB = getTimestampMs(b.created_at);
+        const tA = getTimestampMs(a.created_at) || Date.parse(a.date || '') || 0;
+        const tB = getTimestampMs(b.created_at) || Date.parse(b.date || '') || 0;
         return tB - tA;
       });
       setUserAppointments(apps);
     } catch (err) {
       console.error("User appointments fetch error:", err);
+    }
+
+    // 3b. Fetch user subscriptions (Health Card status)
+    try {
+      const uid = user.uid || user.id;
+      const subMap = new Map<string, Subscription>();
+      const subByUidSnap = await getDocs(query(collection(db, 'subscriptions'), where('user_id', '==', uid)));
+      subByUidSnap.docs.forEach(d => subMap.set(d.id, { id: d.id, ...d.data() } as Subscription));
+      const cleanUserPhone = (profile?.phone || '').trim();
+      if (cleanUserPhone) {
+        try {
+          const subByPhoneSnap = await getDocs(query(collection(db, 'subscriptions'), where('user_phone', '==', cleanUserPhone)));
+          subByPhoneSnap.docs.forEach(d => {
+            if (!subMap.has(d.id)) {
+              subMap.set(d.id, { id: d.id, ...d.data() } as Subscription);
+            }
+          });
+        } catch {
+          // fallback ignore
+        }
+      }
+      const subsArr = Array.from(subMap.values());
+      subsArr.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+      setUserSubscriptionsList(subsArr);
+    } catch (err) {
+      console.warn('User subscriptions fetch error:', err);
     }
 
     // 4. Fetch referred patients & appointments for users
@@ -6850,6 +6942,31 @@ export default function App() {
       }
     } catch (error) {
       console.error("Referred data fetch error:", error);
+    }
+  };
+
+  const handleSaveProfileInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile?.id) return;
+    setIsSavingProfileEdit(true);
+    try {
+      const payload = {
+        full_name: editProfileData.full_name.trim() || profile.full_name,
+        phone: editProfileData.phone.trim(),
+        district: editProfileData.district.trim(),
+        upazila: editProfileData.upazila.trim(),
+        union: editProfileData.union.trim(),
+        village: editProfileData.village.trim()
+      };
+      await updateDoc(doc(db, 'profiles', profile.id), payload);
+      setProfile(prev => (prev ? { ...prev, ...payload } : prev));
+      setIsEditingProfile(false);
+      alert('আপনার প্রোফাইল তথ্য সফলভাবে সংরক্ষণ করা হয়েছে!');
+    } catch (err: any) {
+      console.error('Profile update error:', err);
+      alert('প্রোফাইল আপডেট করতে সমস্যা হয়েছে: ' + (err?.message || 'আবার চেষ্টা করুন'));
+    } finally {
+      setIsSavingProfileEdit(false);
     }
   };
 
@@ -7699,7 +7816,8 @@ export default function App() {
           district: district || '',
           upazila: upazila || '',
           union: union || '',
-          village: village || ''
+          village: village || '',
+          created_at: new Date().toISOString()
         };
 
         if (cleanedUsername) {
@@ -7709,6 +7827,7 @@ export default function App() {
         if (isRuralDocChecked) {
           newProf.referral_code = docCode;
         } else {
+          newProf.referral_code = generateReferralCode(fullName, firebaseUser.uid);
           const referredByCode = (formData.get('referredByCode') as string || '').trim().toUpperCase();
           if (referredByCode) {
             newProf.referred_by_code = referredByCode;
@@ -7768,12 +7887,15 @@ export default function App() {
       const isAdminEmail = firebaseUser.email === 'jagadbandhutum@gmail.com' || firebaseUser.email === 'doctorapp0p@gmail.com';
       
       if (!prof) {
+        const prefilledRef = localStorage.getItem('prefilled_referral_code');
         prof = {
           id: firebaseUser.uid,
           full_name: firebaseUser.displayName || 'ইউজার',
           phone: '',
           role: isAdminEmail ? UserRole.ADMIN : UserRole.PATIENT,
-          status: 'active'
+          status: 'active',
+          ...(prefilledRef ? { referred_by_code: prefilledRef.trim().toUpperCase() } : {}),
+          created_at: new Date().toISOString()
         };
         await setDoc(profileRef, prof);
       } else if (isAdminEmail && prof.role !== UserRole.ADMIN) {
@@ -7895,7 +8017,7 @@ export default function App() {
     const discountedServiceAmount = Math.max(0, showPayment.amount - couponDiscAmt);
 
     // Resolve 5% Pharmacy Shop Commission (via Shop Coupon Code, Selected Registered Shop, or Matching Referral Code)
-    const userRefCodeClean = (profile?.referred_by_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase();
+    const userRefCodeClean = (orderStaffRefCode || profile?.referred_by_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase();
     const selectedOrderShop = allPharmacyStores.find(s => s.id === selectedOrderPharmacyId) || null;
     const refOrderShop = userRefCodeClean
       ? allPharmacyStores.find(s => s.coupon_code && s.coupon_code.trim().toUpperCase() === userRefCodeClean)
@@ -7955,7 +8077,7 @@ export default function App() {
       commission_amount: commissionBeneficiaryShop ? shopCommissionAmt : undefined,
       commission_source: commissionBeneficiaryShop ? commissionSource : undefined,
       subscription_plan_name: profile?.active_subscription?.plan_name || (profile?.active_subscription ? `${profile.active_subscription.package_type === 'test_discount_only' ? 'Package 1 (Test 20% Discount)' : 'Package 2 (Test 20% + Free Doctor Consultation)'} - ${profile.active_subscription.years} Years` : ''),
-      referred_by_code: profile?.referred_by_code || profile?.referral_code || localStorage.getItem('prefilled_referral_code') || '',
+      referred_by_code: userRefCodeClean || profile?.referral_code || '',
       staff_id: matchedStaffForOrder?.id,
       staff_name: matchedStaffForOrder?.full_name,
       staff_code: matchedStaffForOrder?.referral_code?.toUpperCase(),
@@ -10651,6 +10773,567 @@ export default function App() {
                       </div>
                     )}
 
+                    {/* ORGANIZED USER PROFILE INFO + COMPLETE DOCTOR & ORDER HISTORY HUB */}
+                    {(() => {
+                      const upcomingAppointments = userAppointments.filter(
+                        a => a.status !== 'visited' && a.status !== 'absent'
+                      );
+                      const visitedAppointments = userAppointments.filter(a => a.status === 'visited');
+                      const filteredProfileApps =
+                        profileAppFilter === 'upcoming'
+                          ? upcomingAppointments
+                          : profileAppFilter === 'visited'
+                            ? visitedAppointments
+                            : userAppointments;
+
+                      const medProductOrders = allOrders.filter(
+                        o => o.order_type === 'medicine' || o.order_type === 'accessory'
+                      );
+                      const testServiceOrders = allOrders.filter(
+                        o => o.order_type === 'lab_test' || o.order_type === 'service' || (!o.order_type)
+                      );
+                      const filteredProfileOrders =
+                        profileOrderFilter === 'medicine_product'
+                          ? medProductOrders
+                          : profileOrderFilter === 'test_service'
+                            ? testServiceOrders
+                            : allOrders;
+
+                      const activeCardSub =
+                        (profile as any)?.active_subscription ||
+                        userSubscriptionsList.find(s => s.status === 'approved') ||
+                        userSubscriptionsList[0] ||
+                        null;
+
+                      const fullAddressText = [
+                        profile?.village,
+                        profile?.union,
+                        profile?.upazila,
+                        profile?.district
+                      ]
+                        .filter(Boolean)
+                        .join(', ');
+
+                      return (
+                        <div className="space-y-5 text-left">
+                          {/* 1. Complete Registered User Information Card (with Inline Edit) */}
+                          <div className="bg-white rounded-[30px] p-5 sm:p-6 border border-slate-200/80 shadow-sm space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-blue-600 tracking-wider block">
+                                  নিবন্ধিত রোগী ও ব্যবহারকারীর সম্পূর্ণ তথ্য
+                                </span>
+                                <h3 className="text-base font-black text-slate-900 flex items-center gap-2 mt-0.5">
+                                  <User size={18} className="text-blue-600" /> ব্যক্তিগত প্রোফাইল ও ঠিকানা
+                                </h3>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isEditingProfile) {
+                                    setEditProfileData({
+                                      full_name: profile?.full_name || '',
+                                      phone: profile?.phone || '',
+                                      district: profile?.district || '',
+                                      upazila: profile?.upazila || '',
+                                      union: profile?.union || '',
+                                      village: profile?.village || ''
+                                    });
+                                  }
+                                  setIsEditingProfile(!isEditingProfile);
+                                }}
+                                className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer"
+                              >
+                                <Edit3 size={13} />
+                                {isEditingProfile ? 'বাতিল করুন' : 'তথ্য আপডেট করুন'}
+                              </button>
+                            </div>
+
+                            {isEditingProfile ? (
+                              <form onSubmit={handleSaveProfileInfo} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                  <label className="text-[10px] font-black text-slate-500 uppercase">পূর্ণ নাম</label>
+                                  <input
+                                    type="text"
+                                    required
+                                    value={editProfileData.full_name}
+                                    onChange={e => setEditProfileData(p => ({ ...p, full_name: e.target.value }))}
+                                    className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-black text-slate-500 uppercase">মোবাইল নম্বর</label>
+                                  <input
+                                    type="tel"
+                                    value={editProfileData.phone}
+                                    onChange={e => setEditProfileData(p => ({ ...p, phone: e.target.value }))}
+                                    placeholder="017xxxxxxxx"
+                                    className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-black text-slate-500 uppercase">জেলা</label>
+                                  <input
+                                    type="text"
+                                    value={editProfileData.district}
+                                    onChange={e => setEditProfileData(p => ({ ...p, district: e.target.value }))}
+                                    placeholder="যেমন: নীলফামারী"
+                                    className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-black text-slate-500 uppercase">উপজেলা</label>
+                                  <input
+                                    type="text"
+                                    value={editProfileData.upazila}
+                                    onChange={e => setEditProfileData(p => ({ ...p, upazila: e.target.value }))}
+                                    placeholder="যেমন: নীলফামারী সদর"
+                                    className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-black text-slate-500 uppercase">ইউনিয়ন / পৌরসভা</label>
+                                  <input
+                                    type="text"
+                                    value={editProfileData.union}
+                                    onChange={e => setEditProfileData(p => ({ ...p, union: e.target.value }))}
+                                    className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-black text-slate-500 uppercase">গ্রাম / পাড়া / বাড়ি</label>
+                                  <input
+                                    type="text"
+                                    value={editProfileData.village}
+                                    onChange={e => setEditProfileData(p => ({ ...p, village: e.target.value }))}
+                                    className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2 flex justify-end pt-1">
+                                  <button
+                                    type="submit"
+                                    disabled={isSavingProfileEdit}
+                                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-sm cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isSavingProfileEdit ? 'সংরক্ষণ হচ্ছে...' : '✓ পরিবর্তন সংরক্ষণ করুন'}
+                                  </button>
+                                </div>
+                              </form>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                                <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                                  <span className="text-[10px] text-slate-400 font-black uppercase block">পূর্ণ নাম</span>
+                                  <span className="font-black text-slate-900">{profile?.full_name || 'উল্লেখ নেই'}</span>
+                                </div>
+                                <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                                  <span className="text-[10px] text-slate-400 font-black uppercase block">মোবাইল নম্বর</span>
+                                  <span className="font-mono font-black text-blue-700">{profile?.phone || 'যোগ করা নেই'}</span>
+                                </div>
+                                <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                                  <span className="text-[10px] text-slate-400 font-black uppercase block">নিবন্ধনের তারিখ</span>
+                                  <span className="font-bold text-slate-800">
+                                    {profile?.created_at ? new Date(profile.created_at).toLocaleDateString('bn-BD', { year: 'numeric', month: 'long', day: 'numeric' }) : 'নিবন্ধিত অ্যাকাউন্ট'}
+                                  </span>
+                                </div>
+                                <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 sm:col-span-2">
+                                  <span className="text-[10px] text-slate-400 font-black uppercase block">ঠিকানা (গ্রাম / ইউনিয়ন / উপজেলা / জেলা)</span>
+                                  <span className="font-bold text-slate-800">{fullAddressText || 'ঠিকানা যোগ করা নেই — উপরে "তথ্য আপডেট করুন" থেকে লিখুন'}</span>
+                                </div>
+                                <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                                  <span className="text-[10px] text-slate-400 font-black uppercase block">হেলথ কার্ড ও রেফার কোড</span>
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                    {profile?.referral_code && (
+                                      <span className="font-mono text-[11px] font-black bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-lg border border-indigo-200">
+                                        {profile.referral_code}
+                                      </span>
+                                    )}
+                                    {activeCardSub ? (
+                                      <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg ${activeCardSub.status === 'pending' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                                        {activeCardSub.status === 'pending' ? '⏳ কার্ড পেন্ডিং' : `✓ কার্ড: ${activeCardSub.card_number || 'সক্রিয়'}`}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] font-bold text-slate-500">সাধারণ সদস্য</span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 2. Quick Stats Overview & Interactive History Switcher */}
+                          <div className="bg-white rounded-[30px] p-5 sm:p-6 border border-slate-200/80 shadow-sm space-y-5">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-emerald-600 tracking-wider block">
+                                  রোগীর সম্পূর্ণ চিকিৎসা ও অর্ডার রেকর্ড
+                                </span>
+                                <h3 className="text-base sm:text-lg font-black text-slate-900">
+                                  📋 আমার ডাক্তার সিরিয়াল, ভিজিট ও পণ্য/ঔষধ অর্ডার হিস্ট্রি
+                                </h3>
+                              </div>
+                            </div>
+
+                            {/* 4 Summary Stat Tiles */}
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                              <button
+                                type="button"
+                                onClick={() => { setProfileHistoryTab('appointments'); setProfileAppFilter('upcoming'); }}
+                                className="p-3.5 rounded-2xl bg-amber-50/90 border border-amber-200 text-left hover:shadow-xs transition-all cursor-pointer"
+                              >
+                                <p className="text-[10px] font-black text-amber-800 uppercase">📅 আসন্ন ডাক্তার ভিজিট</p>
+                                <p className="text-xl font-black text-amber-950 mt-1">{upcomingAppointments.length} টি</p>
+                                <p className="text-[10px] font-bold text-amber-700">কবে দেখাবেন</p>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { setProfileHistoryTab('appointments'); setProfileAppFilter('visited'); }}
+                                className="p-3.5 rounded-2xl bg-emerald-50/90 border border-emerald-200 text-left hover:shadow-xs transition-all cursor-pointer"
+                              >
+                                <p className="text-[10px] font-black text-emerald-800 uppercase">✅ দেখানো সম্পন্ন</p>
+                                <p className="text-xl font-black text-emerald-950 mt-1">{visitedAppointments.length} বার</p>
+                                <p className="text-[10px] font-bold text-emerald-700">কবে দেখিয়েছেন</p>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { setProfileHistoryTab('orders'); setProfileOrderFilter('medicine_product'); }}
+                                className="p-3.5 rounded-2xl bg-sky-50/90 border border-sky-200 text-left hover:shadow-xs transition-all cursor-pointer"
+                              >
+                                <p className="text-[10px] font-black text-sky-800 uppercase">💊 ঔষধ ও পণ্য অর্ডার</p>
+                                <p className="text-xl font-black text-sky-950 mt-1">{medProductOrders.length} টি</p>
+                                <p className="text-[10px] font-bold text-sky-700">মেডিসিন ও এক্সেসরিজ</p>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { setProfileHistoryTab('orders'); setProfileOrderFilter('test_service'); }}
+                                className="p-3.5 rounded-2xl bg-indigo-50/90 border border-indigo-200 text-left hover:shadow-xs transition-all cursor-pointer"
+                              >
+                                <p className="text-[10px] font-black text-indigo-800 uppercase">🧪 টেস্ট ও অন্যান্য সেবা</p>
+                                <p className="text-xl font-black text-indigo-950 mt-1">{testServiceOrders.length} টি</p>
+                                <p className="text-[10px] font-bold text-indigo-700">প্যাথলজি ও হোম কেয়ার</p>
+                              </button>
+                            </div>
+
+                            {/* History Navigation Tabs */}
+                            <div className="flex flex-wrap gap-2 bg-slate-100 p-1.5 rounded-2xl">
+                              {[
+                                { id: 'overview', label: '✨ সব হিস্ট্রি একসাথে' },
+                                { id: 'appointments', label: `🩺 ডাক্তার সিরিয়াল (${userAppointments.length})` },
+                                { id: 'orders', label: `📦 অর্ডার হিস্ট্রি (${allOrders.length})` },
+                                { id: 'prescriptions', label: `📄 প্রেসক্রিপশন (${allPrescriptions.length})` }
+                              ].map(tabItem => (
+                                <button
+                                  key={tabItem.id}
+                                  type="button"
+                                  onClick={() => setProfileHistoryTab(tabItem.id as any)}
+                                  className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                                    profileHistoryTab === tabItem.id
+                                      ? 'bg-white text-blue-700 shadow-sm'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  {tabItem.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {/* DOCTOR APPOINTMENTS & VISIT SCHEDULE SECTION */}
+                            {(profileHistoryTab === 'overview' || profileHistoryTab === 'appointments') && (
+                              <div className="space-y-3 pt-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                                    <Stethoscope size={16} className="text-teal-600" />
+                                    ডাক্তার সিরিয়াল ও সাক্ষাতের ইতিহাস ({filteredProfileApps.length} টি)
+                                  </h4>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {[
+                                      { id: 'all', label: `সব (${userAppointments.length})` },
+                                      { id: 'upcoming', label: `📅 কবে দেখাবেন (${upcomingAppointments.length})` },
+                                      { id: 'visited', label: `✅ কবে দেখিয়েছেন (${visitedAppointments.length})` }
+                                    ].map(f => (
+                                      <button
+                                        key={f.id}
+                                        type="button"
+                                        onClick={() => setProfileAppFilter(f.id as any)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
+                                          profileAppFilter === f.id
+                                            ? 'bg-teal-600 text-white border-teal-600'
+                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {f.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {filteredProfileApps.length === 0 ? (
+                                  <div className="bg-slate-50 p-6 rounded-2xl border border-dashed border-slate-200 text-center space-y-2">
+                                    <p className="text-xs font-bold text-slate-500">এই বিভাগে কোনো ডাক্তার অ্যাপয়েন্টমেন্ট পাওয়া যায়নি।</p>
+                                    <button
+                                      type="button"
+                                      onClick={() => { setActiveTab('home'); setHomeSubCategory('doctors'); }}
+                                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-xl cursor-pointer"
+                                    >
+                                      ডাক্তার খুঁজুন ও সিরিয়াল দিন
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-3">
+                                    {filteredProfileApps.map((app, aIdx) => {
+                                      const isVisited = app.status === 'visited';
+                                      const isAbsent = app.status === 'absent';
+                                      return (
+                                        <div
+                                          key={app.id || aIdx}
+                                          className={`p-4 rounded-2xl border-l-4 border bg-slate-50/70 space-y-2.5 ${
+                                            isVisited
+                                              ? 'border-slate-200 border-l-emerald-500'
+                                              : isAbsent
+                                                ? 'border-slate-200 border-l-rose-500'
+                                                : 'border-amber-200/80 border-l-amber-500 bg-amber-50/30'
+                                          }`}
+                                        >
+                                          <div className="flex flex-wrap items-start justify-between gap-2">
+                                            <div>
+                                              <h5 className="text-sm font-black text-slate-900">
+                                                👨‍⚕️ {app.doctor_name || 'বিশেষজ্ঞ ডাক্তার'}
+                                              </h5>
+                                              <p className="text-[11px] font-bold text-blue-700">
+                                                {app.doctor_specialty || 'চিকিৎসা বিশেষজ্ঞ'}
+                                                {app.clinic_name ? ` • 🏥 ${app.clinic_name}` : ''}
+                                              </p>
+                                            </div>
+                                            <span
+                                              className={`text-[10px] font-black px-2.5 py-1 rounded-full border ${
+                                                isVisited
+                                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                                  : isAbsent
+                                                    ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                                    : 'bg-amber-100 text-amber-900 border-amber-200'
+                                              }`}
+                                            >
+                                              {isVisited
+                                                ? `✅ ডাক্তার দেখিয়েছেন (${app.date || 'সম্পন্ন'})`
+                                                : isAbsent
+                                                  ? `❌ আসেননি / বাতিল (${app.date || ''})`
+                                                  : `📅 কবে দেখাবেন: ${app.date || 'নির্ধারিত'}`}
+                                            </span>
+                                          </div>
+
+                                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-bold text-slate-600 bg-white p-3 rounded-xl border border-slate-100">
+                                            <p>
+                                              🗓️ সাক্ষাতের তারিখ:{' '}
+                                              <span className="text-slate-900 font-black">{app.date || 'উল্লেখ নেই'}</span>
+                                            </p>
+                                            <p>
+                                              🏷️ ধরন:{' '}
+                                              <span className="text-indigo-700">
+                                                {app.booking_type === 'live_consultation' ? 'অনলাইন লাইভ' : 'চেম্বার সিরিয়াল'}
+                                              </span>
+                                            </p>
+                                            <p>
+                                              💰 ভিজিট ফি:{' '}
+                                              <span className="text-emerald-700 font-black">
+                                                {app.consultation_fee ? `৳${app.consultation_fee}` : 'চেম্বারে নির্ধারিত'}
+                                              </span>
+                                            </p>
+                                            {app.problems && (
+                                              <p className="sm:col-span-3 text-slate-700">
+                                                🩺 রোগীর সমস্যা: <span className="font-medium">{app.problems}</span>
+                                              </p>
+                                            )}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* ORDERS HISTORY SECTION (MEDICINES, PRODUCTS, LAB TESTS & SERVICES) */}
+                            {(profileHistoryTab === 'overview' || profileHistoryTab === 'orders') && (
+                              <div className="space-y-3 pt-2 border-t border-slate-100">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                                    <Package size={16} className="text-sky-600" />
+                                    ঔষধ, পণ্য ও প্যাথলজিক্যাল টেস্ট অর্ডার হিস্ট্রি ({filteredProfileOrders.length} টি)
+                                  </h4>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {[
+                                      { id: 'all', label: `সব অর্ডার (${allOrders.length})` },
+                                      { id: 'medicine_product', label: `💊 ঔষধ ও পণ্য (${medProductOrders.length})` },
+                                      { id: 'test_service', label: `🧪 টেস্ট ও সেবা (${testServiceOrders.length})` }
+                                    ].map(f => (
+                                      <button
+                                        key={f.id}
+                                        type="button"
+                                        onClick={() => setProfileOrderFilter(f.id as any)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
+                                          profileOrderFilter === f.id
+                                            ? 'bg-sky-600 text-white border-sky-600'
+                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {f.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {filteredProfileOrders.length === 0 ? (
+                                  <div className="bg-slate-50 p-6 rounded-2xl border border-dashed border-slate-200 text-center space-y-2">
+                                    <p className="text-xs font-bold text-slate-500">এখনো কোনো ঔষধ, মেডিকেল পণ্য বা ল্যাব টেস্ট অর্ডার করা হয়নি।</p>
+                                    <div className="flex flex-wrap justify-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => { setActiveTab('home'); setHomeSubCategory('medicines'); }}
+                                        className="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 text-white text-xs font-black rounded-xl cursor-pointer"
+                                      >
+                                        💊 ঔষধ ও পণ্য অর্ডার করুন
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => { setActiveTab('home'); setHomeSubCategory('tests'); }}
+                                        className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-xl cursor-pointer"
+                                      >
+                                        🧪 ল্যাব টেস্ট বুক করুন
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-3">
+                                    {filteredProfileOrders.map((order, oIdx) => {
+                                      const breakdown = getOrderBreakdown(order);
+                                      const ordKey = order.id || `prof_ord_${oIdx}`;
+                                      const categoryLabel =
+                                        order.order_type === 'medicine'
+                                          ? '💊 ঔষধ অর্ডার'
+                                          : order.order_type === 'accessory'
+                                            ? '🩺 মেডিকেল পণ্য'
+                                            : order.order_type === 'lab_test'
+                                              ? '🧪 ল্যাব / প্যাথলজি টেস্ট'
+                                              : '🚑 স্বাস্থ্য সেবা';
+                                      const statusBadge =
+                                        order.status === 'verified'
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                          : order.status === 'completed'
+                                            ? 'bg-blue-100 text-blue-800 border-blue-200'
+                                            : order.status === 'cancelled'
+                                              ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                              : 'bg-amber-100 text-amber-800 border-amber-200';
+                                      const statusText =
+                                        order.status === 'verified'
+                                          ? '✅ কনফার্মকৃত'
+                                          : order.status === 'completed'
+                                            ? '🎉 সম্পন্ন'
+                                            : order.status === 'cancelled'
+                                              ? '❌ বাতিল'
+                                              : '⏳ পেন্ডিং';
+                                      const waMsg = buildOrderWhatsAppMessage(order, undefined, 'clinic_confirmation');
+                                      const waHref = buildWhatsAppHref(order.pharmacy_store_phone || WHATSAPP_NUMBER, waMsg, true);
+
+                                      return (
+                                        <div key={ordKey} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+                                          <div className="flex flex-wrap items-start justify-between gap-2">
+                                            <div className="space-y-1">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-sky-100 text-sky-800">
+                                                  {categoryLabel}
+                                                </span>
+                                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${statusBadge}`}>
+                                                  {statusText}
+                                                </span>
+                                                {order.created_at && (
+                                                  <span className="text-[10px] font-bold text-slate-500">
+                                                    🗓️ {new Date(order.created_at).toLocaleDateString('bn-BD')}
+                                                  </span>
+                                                )}
+                                              </div>
+                                              <h5 className="text-xs sm:text-sm font-black text-slate-900 leading-snug">
+                                                {order.item_name}
+                                              </h5>
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                              <span className="text-[10px] text-slate-400 font-bold block">সর্বমোট</span>
+                                              <span className="text-sm font-black text-emerald-700 font-mono">৳{breakdown.finalTotal}</span>
+                                            </div>
+                                          </div>
+
+                                          {Array.isArray(order.items) && order.items.length > 0 && (
+                                            <div className="bg-white p-2.5 rounded-xl border border-slate-100 space-y-1">
+                                              {order.items.map((it, idx) => (
+                                                <div key={idx} className="flex justify-between text-[11px] font-bold text-slate-700">
+                                                  <span>{idx + 1}. {it.name} × {it.quantity || 1}</span>
+                                                  <span className="font-mono">৳{(Number(it.price) || 0) * (Number(it.quantity) || 1)}</span>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+
+                                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
+                                            <div className="space-y-0.5">
+                                              {(order.pharmacy_store_name || order.hospital_name) && (
+                                                <p>
+                                                  {order.pharmacy_store_name ? `🏪 দোকান: ${order.pharmacy_store_name}` : `🏥 কেন্দ্র: ${order.hospital_name}`}
+                                                </p>
+                                              )}
+                                              {order.delivery_address && <p>📍 {order.delivery_address}</p>}
+                                              {breakdown.discountAmount > 0 && (
+                                                <p className="text-pink-700">🎟️ ছাড়: -৳{breakdown.discountAmount} ({breakdown.discountPercent}%)</p>
+                                              )}
+                                            </div>
+                                            <a
+                                              href={waHref}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black inline-flex items-center gap-1"
+                                            >
+                                              <MessageSquare size={12} /> WhatsApp সাপোর্ট
+                                            </a>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* PRESCRIPTIONS HISTORY SECTION */}
+                            {(profileHistoryTab === 'overview' || profileHistoryTab === 'prescriptions') && (
+                              <div className="space-y-3 pt-2 border-t border-slate-100">
+                                <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                                  <FileText size={16} className="text-purple-600" />
+                                  ডিজিটাল প্রেসক্রিপশন হিস্ট্রি ({allPrescriptions.length} টি)
+                                </h4>
+                                {allPrescriptions.length === 0 ? (
+                                  <p className="text-xs font-bold text-slate-400 bg-slate-50 p-4 rounded-2xl border border-dashed border-slate-200 text-center">
+                                    এখনো কোনো ডিজিটাল প্রেসক্রিপশন যুক্ত হয়নি।
+                                  </p>
+                                ) : (
+                                  <div className="space-y-2.5">
+                                    {allPrescriptions.map((pres, pIdx) => (
+                                      <div key={pres.id || pIdx} className="p-4 rounded-2xl border border-purple-100 bg-purple-50/40 space-y-1.5 text-xs">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="font-black text-slate-900">👨‍⚕️ {pres.doctor_name || 'ডাক্তার'}</span>
+                                          <span className="text-[10px] font-bold text-slate-500">
+                                            {pres.created_at ? new Date(pres.created_at).toLocaleDateString('bn-BD') : ''}
+                                          </span>
+                                        </div>
+                                        {pres.diagnosis && <p className="font-bold text-purple-900">রোগ নির্ণয়: {pres.diagnosis}</p>}
+                                        {pres.advice && <p className="text-slate-600 font-medium">পরামর্শ: {pres.advice}</p>}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     {/* Subscription (20% Test Discount & Free Doctor Card) in User Profile */}
                     <div id="subscription-section" className="scroll-mt-20">
                       <SubscriptionSection 
@@ -11106,46 +11789,6 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Patient Appointments History Section */}
-                    {profile?.role === UserRole.PATIENT && (
-                      <div className="space-y-4 text-left">
-                        <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest font-extrabold">আপনার বুক করা অ্যাপয়েন্টমেন্টসমূহ ({userAppointments.length})</h3>
-                        {userAppointments.length === 0 ? (
-                          <div className="bg-white p-8 rounded-[32px] border border-slate-100 text-center space-y-2">
-                            <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest leading-relaxed">কোনো অ্যাপয়েন্টমেন্ট হিস্ট্রি নেই</p>
-                            <p className="text-[9px] text-slate-400 max-w-xs mx-auto">ডাক্তারের তালিকা থেকে সিরিয়াল দিলে তার ইতিহাস এখানে দেখতে পাবেন।</p>
-                          </div>
-                        ) : (
-                          <div className="space-y-3">
-                            {userAppointments.map((app) => (
-                              <Card key={app.id} className="border-l-4 border-l-emerald-500 bg-white p-5 rounded-3xl space-y-3 text-left shadow-sm">
-                                <div className="flex justify-between items-start">
-                                  <div>
-                                    <h4 className="font-extrabold text-sm text-slate-800 leading-tight">{app.doctor_name}</h4>
-                                    <p className="text-[9px] text-blue-600 font-bold uppercase tracking-wider mt-0.5">{app.doctor_specialty}</p>
-                                  </div>
-                                  <span className={`text-[8px] font-black px-2 py-1 rounded-xl uppercase tracking-wider ${
-                                    app.status === 'visited'
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : app.status === 'absent'
-                                        ? 'bg-rose-100 text-rose-800'
-                                        : 'bg-amber-100 text-amber-800'
-                                  }`}>
-                                    {app.status === 'visited' ? 'ডাক্তার দেখিয়েছেন' : app.status === 'absent' ? 'আসেননি/ক্যান্সেল' : 'পেন্ডিং'}
-                                  </span>
-                                </div>
-                                <div className="text-[10px] font-bold text-slate-500 space-y-1 bg-slate-50 p-3 rounded-2xl border border-slate-100">
-                                   <p>📅 তারিখ: {app.date}</p>
-                                   <p>👤 রোগী: {app.patient_name} ({app.patient_phone})</p>
-                                   {app.problems && <p>🩺 সমস্যা: {app.problems}</p>}
-                                </div>
-                              </Card>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
                     <div className="space-y-4 pt-4">
                       <Button onClick={handleShare} variant="primary" className="w-full py-4 rounded-[28px]"><Share2 size={20} /> Share Nilpha</Button>
                       <Button onClick={logout} variant="secondary" className="w-full py-4 rounded-[28px] text-red-500">Logout</Button>
@@ -11549,18 +12192,18 @@ export default function App() {
                     )}
 
                     <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
-                      💡 কুপন কোড বা নিবন্ধিত ফার্মেসি দোকানের কোড দিলে ছাড়ের পাশাপাশি দোকানটি প্রতিটি প্রোডাক্টে ৫% কমিশন পাবে।
+                      💡 আপনার কাছে ডিসকাউন্ট কুপন কোড বা অনুমোদিত ফার্মেসি দোকানের কোড থাকলে এখানে প্রয়োগ করে বিশেষ ছাড় উপভোগ করুন।
                     </p>
                   </div>
                 )}
               </div>
 
-              {/* Optional Pharmacy Shop Reference Selector (for 5% Shop Commission) */}
+              {/* Optional Pharmacy Shop Selector */}
               {allPharmacyStores.length > 0 && (
                 <div className="bg-emerald-50/70 p-3.5 rounded-2xl border border-emerald-200 space-y-2">
                   <label className="text-[11px] font-black text-emerald-950 flex items-center justify-between gap-2">
                     <span>🏪 নিবন্ধিত ফার্মেসি দোকানের মাধ্যমে অর্ডার (ঐচ্ছিক)</span>
-                    <span className="text-[9px] bg-emerald-600 text-white px-2 py-0.5 rounded-full font-black">৫% দোকান কমিশন</span>
+                    <span className="text-[9px] bg-emerald-600 text-white px-2 py-0.5 rounded-full font-black">নিকটস্থ ফার্মেসি</span>
                   </label>
                   <select
                     value={selectedOrderPharmacyId}
@@ -11576,6 +12219,21 @@ export default function App() {
                   </select>
                 </div>
               )}
+
+              {/* Optional Field Staff Referral Code Input */}
+              <div className="bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-200 space-y-2">
+                <label className="text-[11px] font-black text-indigo-950 flex items-center justify-between gap-2">
+                  <span>💼 ফিল্ড স্টাফ / রেফারেল আইডি কোড (যদি থাকে)</span>
+                  <span className="text-[9px] bg-indigo-600 text-white px-2 py-0.5 rounded-full font-black">রেফারেল আইডি</span>
+                </label>
+                <input
+                  type="text"
+                  value={orderStaffRefCode}
+                  onChange={(e) => setOrderStaffRefCode(e.target.value.toUpperCase())}
+                  placeholder="স্টাফ রেফার কোড লিখুন (যেমন: STF1234)"
+                  className="w-full px-3 py-2 bg-white border border-indigo-300 rounded-xl text-xs font-mono font-black uppercase text-slate-900 outline-none focus:border-indigo-600"
+                />
+              </div>
 
               {/* Hospital Choice for Test Order */}
               {showPayment.isTest && (

@@ -40,7 +40,11 @@ import {
   Coins,
   ArrowUpRight,
   Info,
-  Clock
+  Clock,
+  Droplet,
+  Ambulance,
+  HeartHandshake,
+  Link2
 } from 'lucide-react';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth as getTempAuth, createUserWithEmailAndPassword, signOut as signTempOut } from 'firebase/auth';
@@ -48,6 +52,10 @@ import { doc, setDoc, addDoc, updateDoc, collection } from 'firebase/firestore';
 import { auth, db, ensureFirebaseAuthSession, runWithServiceOperatorFirestore } from '../../services/firebase';
 import { Profile, UserRole, LabTest, Order, Doctor, Clinic, Coupon, Subscription, SubscriptionPlanType, Withdrawal } from '../../types';
 import { SUBSCRIPTION_PLANS } from './SubscriptionSection';
+import { FreeDoctorClaimSection } from './FreeDoctorClaimSection';
+import { BloodDonationSection } from './BloodDonationSection';
+import { AmbulanceCalculator } from './AmbulanceCalculator';
+import { DonationPortalSection } from './DonationPortalSection';
 import {
   creditOrderCommissionToStaff,
   submitStaffWithdrawalRequest,
@@ -176,6 +184,24 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const todayKey = useMemo(() => getTodayDateKey(), []);
   const isSuspended = currentProfile.status === 'suspended';
 
+  // Admin-configured Role-Based Access flags (supports explicit true/false while keeping legacy defaults working)
+  const canAppointments = permissions.manage_appointments !== false;
+  const canMedicines = permissions.manage_medicine_orders !== false;
+  const canLabTests = permissions.manage_lab_tests !== false;
+  const canSubscriptions = permissions.manage_subscriptions !== false;
+  const canDailyWallet = permissions.field_commission_wallet !== false;
+  const canCreateUser = Boolean(permissions.create_user_with_code);
+  const canViewMyUsers = Boolean(permissions.view_my_referred_users);
+  const canFreeDoctor = Boolean(permissions.free_doctor_consultation);
+  const canBloodDonors = Boolean(permissions.manage_blood_donors);
+  const canEmergency = Boolean(permissions.manage_ambulance_emergency);
+  const canDonations = Boolean(permissions.manage_donations);
+
+  const myReferralShareUrl = useMemo(() => {
+    if (typeof window === 'undefined' || !myStaffCode) return '';
+    return `${window.location.origin}/?ref=${encodeURIComponent(myStaffCode)}`;
+  }, [myStaffCode]);
+
   const [localWalletBalanceOverride, setLocalWalletBalanceOverride] = useState<number | null>(null);
   useEffect(() => {
     setLocalWalletBalanceOverride(null);
@@ -213,10 +239,70 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     }
   };
 
-  // Default tab prioritizes Serial List -> Medicine Order -> Lab Tests -> Subscriptions -> Daily Wallet -> Create User
-  const [activeTab, setActiveTab] = useState<
-    'appointments' | 'medicines' | 'lab_tests' | 'subscriptions' | 'daily_wallet' | 'my_orders' | 'create_user' | 'my_users' | 'free_doctor'
-  >('appointments');
+  type StaffTabId =
+    | 'appointments'
+    | 'medicines'
+    | 'lab_tests'
+    | 'subscriptions'
+    | 'daily_wallet'
+    | 'my_orders'
+    | 'create_user'
+    | 'my_users'
+    | 'free_doctor'
+    | 'blood_donors'
+    | 'emergency'
+    | 'donations';
+
+  const getFirstAllowedTab = (): StaffTabId => {
+    if (canAppointments) return 'appointments';
+    if (canMedicines) return 'medicines';
+    if (canLabTests) return 'lab_tests';
+    if (canSubscriptions) return 'subscriptions';
+    if (canDailyWallet) return 'daily_wallet';
+    if (canCreateUser) return 'create_user';
+    if (canViewMyUsers) return 'my_users';
+    if (canFreeDoctor) return 'free_doctor';
+    if (canBloodDonors) return 'blood_donors';
+    if (canEmergency) return 'emergency';
+    if (canDonations) return 'donations';
+    return 'daily_wallet';
+  };
+
+  // Default tab prioritizes Serial List -> Medicine Order -> Lab Tests -> Subscriptions -> Daily Wallet -> Other Allowed Access
+  const [activeTab, setActiveTab] = useState<StaffTabId>(getFirstAllowedTab);
+
+  useEffect(() => {
+    const allowedMap: Record<StaffTabId, boolean> = {
+      appointments: canAppointments,
+      medicines: canMedicines,
+      lab_tests: canLabTests,
+      subscriptions: canSubscriptions,
+      daily_wallet: canDailyWallet,
+      my_orders: canMedicines || canLabTests,
+      create_user: canCreateUser,
+      my_users: canViewMyUsers,
+      free_doctor: canFreeDoctor,
+      blood_donors: canBloodDonors,
+      emergency: canEmergency,
+      donations: canDonations
+    };
+    if (!allowedMap[activeTab]) {
+      setActiveTab(getFirstAllowedTab());
+    }
+  }, [
+    activeTab,
+    canAppointments,
+    canMedicines,
+    canLabTests,
+    canSubscriptions,
+    canDailyWallet,
+    canCreateUser,
+    canViewMyUsers,
+    canFreeDoctor,
+    canBloodDonors,
+    canEmergency,
+    canDonations
+  ]);
 
   // Copied text helper
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -908,7 +994,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const dailyLedgerRows = useMemo<DailyLedgerRow[]>(() => {
     const map = new Map<string, DailyLedgerRow>();
     const ensureRow = (dateKey: string) => {
-      const cleanKey = /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : todayKey;
+      const cleanKey = /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : 'পূর্বের রেকর্ড';
       if (!map.has(cleanKey)) {
         map.set(cleanKey, {
           dateKey: cleanKey,
@@ -966,7 +1052,14 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     // Always ensure today's row exists so staff immediately sees Today's ledger
     ensureRow(todayKey);
 
-    return Array.from(map.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    return Array.from(map.values()).sort((a, b) => {
+      const aDated = /^\d{4}-\d{2}-\d{2}$/.test(a.dateKey);
+      const bDated = /^\d{4}-\d{2}-\d{2}$/.test(b.dateKey);
+      if (aDated && bDated) return b.dateKey.localeCompare(a.dateKey);
+      if (aDated) return -1;
+      if (bDated) return 1;
+      return 0;
+    });
   }, [myReferredUsers, myAppointments, myStaffOrders, mySubscriptions, todayKey]);
 
   const todayLedgerRow = useMemo(
@@ -1729,101 +1822,113 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
         {/* Navigation Tabs Bar */}
         <div className="max-w-7xl mx-auto px-4 flex gap-1 overflow-x-auto no-scrollbar border-t border-slate-800/80 pt-1">
-          <button
-            onClick={() => setActiveTab('appointments')}
-            className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
-              activeTab === 'appointments'
-                ? 'border-teal-400 text-teal-300 bg-slate-800/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <CalendarCheck size={14} />
-            রোগীর সিরিয়াল (তারিখ অনুযায়ী)
-            <span className="bg-teal-500/20 text-teal-300 text-[10px] px-1.5 py-0.5 rounded-md font-mono">
-              {myAppointments.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('medicines')}
-            className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
-              activeTab === 'medicines'
-                ? 'border-sky-400 text-sky-300 bg-slate-800/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Pill size={14} />
-            ঔষধ ও পণ্য অর্ডার
-            {medCart.length > 0 && (
-              <span className="bg-sky-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-mono">
-                {medCart.reduce((s, i) => s + i.quantity, 0)}
+          {canAppointments && (
+            <button
+              onClick={() => setActiveTab('appointments')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'appointments'
+                  ? 'border-teal-400 text-teal-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <CalendarCheck size={14} />
+              রোগীর সিরিয়াল (তারিখ অনুযায়ী)
+              <span className="bg-teal-500/20 text-teal-300 text-[10px] px-1.5 py-0.5 rounded-md font-mono">
+                {myAppointments.length}
               </span>
-            )}
-          </button>
+            </button>
+          )}
 
-          <button
-            onClick={() => setActiveTab('lab_tests')}
-            className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
-              activeTab === 'lab_tests'
-                ? 'border-indigo-400 text-indigo-300 bg-slate-800/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <TestTube size={14} />
-            ল্যাব টেস্ট অর্ডার
-            {labCart.length > 0 && (
-              <span className="bg-indigo-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-mono">
-                {labCart.length}
+          {canMedicines && (
+            <button
+              onClick={() => setActiveTab('medicines')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'medicines'
+                  ? 'border-sky-400 text-sky-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Pill size={14} />
+              ঔষধ ও পণ্য অর্ডার
+              {medCart.length > 0 && (
+                <span className="bg-sky-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-mono">
+                  {medCart.reduce((s, i) => s + i.quantity, 0)}
+                </span>
+              )}
+            </button>
+          )}
+
+          {canLabTests && (
+            <button
+              onClick={() => setActiveTab('lab_tests')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'lab_tests'
+                  ? 'border-indigo-400 text-indigo-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <TestTube size={14} />
+              ল্যাব টেস্ট অর্ডার
+              {labCart.length > 0 && (
+                <span className="bg-indigo-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-mono">
+                  {labCart.length}
+                </span>
+              )}
+            </button>
+          )}
+
+          {(canMedicines || canLabTests) && (
+            <button
+              onClick={() => setActiveTab('my_orders')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'my_orders'
+                  ? 'border-amber-400 text-amber-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Package size={14} />
+              অর্ডার কনফার্ম ও প্রোমো ({allMergedOrders.length})
+              {pendingOrdersCount > 0 && (
+                <span className="bg-amber-500 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-full font-mono font-black">
+                  {pendingOrdersCount} পেন্ডিং
+                </span>
+              )}
+            </button>
+          )}
+
+          {canSubscriptions && (
+            <button
+              onClick={() => setActiveTab('subscriptions')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'subscriptions'
+                  ? 'border-blue-400 text-blue-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <CreditCard size={14} />
+              সাবস্ক্রিপশন (৳৫০/টি)
+              <span className="bg-blue-500/20 text-blue-300 text-[10px] px-1.5 py-0.5 rounded-md font-mono">
+                {mySubscriptions.length}
               </span>
-            )}
-          </button>
+            </button>
+          )}
 
-          <button
-            onClick={() => setActiveTab('my_orders')}
-            className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
-              activeTab === 'my_orders'
-                ? 'border-amber-400 text-amber-300 bg-slate-800/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Package size={14} />
-            অর্ডার কনফার্ম ও প্রোমো ({allMergedOrders.length})
-            {pendingOrdersCount > 0 && (
-              <span className="bg-amber-500 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-full font-mono font-black">
-                {pendingOrdersCount} পেন্ডিং
+          {canDailyWallet && (
+            <button
+              onClick={() => setActiveTab('daily_wallet')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'daily_wallet'
+                  ? 'border-emerald-400 text-emerald-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Wallet size={14} />
+              ডেইলি হিসাব ও ওয়ালেট
+              <span className="bg-emerald-500 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-md font-mono font-black">
+                ৳{liveWalletBalance}
               </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('subscriptions')}
-            className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
-              activeTab === 'subscriptions'
-                ? 'border-blue-400 text-blue-300 bg-slate-800/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <CreditCard size={14} />
-            সাবস্ক্রিপশন (৳৫০/টি)
-            <span className="bg-blue-500/20 text-blue-300 text-[10px] px-1.5 py-0.5 rounded-md font-mono">
-              {mySubscriptions.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('daily_wallet')}
-            className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
-              activeTab === 'daily_wallet'
-                ? 'border-emerald-400 text-emerald-300 bg-slate-800/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Wallet size={14} />
-            ডেইলি হিসাব ও ওয়ালেট
-            <span className="bg-emerald-500 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-md font-mono font-black">
-              ৳{liveWalletBalance}
-            </span>
-          </button>
+            </button>
+          )}
 
           <button
             onClick={() => setActiveTab('create_user')}
@@ -1835,7 +1940,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           >
             <UserPlus size={14} />
             নতুন রোগী তৈরি
-            {!permissions.create_user_with_code && <Lock size={11} className="text-rose-400 ml-0.5" />}
+            {!canCreateUser && <Lock size={11} className="text-rose-400 ml-0.5" />}
           </button>
 
           <button
@@ -1848,9 +1953,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           >
             <Users size={14} />
             আমার রোগী ({myReferredUsers.length})
+            {!canViewMyUsers && <Lock size={11} className="text-rose-400 ml-0.5" />}
           </button>
 
-          {permissions.free_doctor_consultation && (
+          {canFreeDoctor && (
             <button
               onClick={() => setActiveTab('free_doctor')}
               className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
@@ -1861,6 +1967,48 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
             >
               <Gift size={14} />
               ফ্রি ডক্টর
+            </button>
+          )}
+
+          {canBloodDonors && (
+            <button
+              onClick={() => setActiveTab('blood_donors')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'blood_donors'
+                  ? 'border-rose-400 text-rose-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Droplet size={14} />
+              রক্তদাতা ডিরেক্টরি
+            </button>
+          )}
+
+          {canEmergency && (
+            <button
+              onClick={() => setActiveTab('emergency')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'emergency'
+                  ? 'border-red-400 text-red-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Ambulance size={14} />
+              অ্যাম্বুলেন্স ও SOS
+            </button>
+          )}
+
+          {canDonations && (
+            <button
+              onClick={() => setActiveTab('donations')}
+              className={`px-3.5 py-3 text-xs font-black tracking-wide flex items-center gap-1.5 whitespace-nowrap border-b-2 transition-all cursor-pointer ${
+                activeTab === 'donations'
+                  ? 'border-emerald-400 text-emerald-300 bg-slate-800/60'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <HeartHandshake size={14} />
+              মানবসেবা ও অনুদান
             </button>
           )}
         </div>
@@ -1945,6 +2093,43 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
             </div>
           </button>
         </div>
+
+        {/* 1-Click Copyable Staff Referral Link Banner */}
+        {myStaffCode && myReferralShareUrl && (
+          <div className="bg-white border border-emerald-200 p-3.5 rounded-2xl shadow-2xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                <Link2 size={16} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-black text-slate-900">
+                  🔗 আপনার ফিল্ড ট্র্যাকিং রেফারেল লিংক (কোড: <span className="font-mono text-indigo-700">{myStaffCode}</span>)
+                </p>
+                <p className="text-[11px] font-mono text-slate-500 truncate">{myReferralShareUrl}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => copyToClipboard(myReferralShareUrl, 'staff_ref_link')}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedId === 'staff_ref_link' ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                {copiedId === 'staff_ref_link' ? 'লিংক কপি হয়েছে' : 'লিংক কপি করুন'}
+              </button>
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `স্বাস্থ্যসেবা, ডাক্তার সিরিয়াল, ল্যাব টেস্ট ও হেলথ কার্ড সাবস্ক্রিপশনের জন্য নিচের লিংকে ভিজিট করুন (স্টাফ রেফার কোড: ${myStaffCode}):\n${myReferralShareUrl}`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5"
+              >
+                <MessageCircle size={13} /> হোয়াটসঅ্যাপে শেয়ার
+              </a>
+            </div>
+          </div>
+        )}
 
         {/* Highlight Banner if Admin assigned promo codes specifically for this staff */}
         {myAssignedPromos.length > 0 && (
@@ -5029,7 +5214,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         )}
 
         {/* TAB 7: FREE DOCTOR CONSULTATION */}
-        {activeTab === 'free_doctor' && (
+        {activeTab === 'free_doctor' && canFreeDoctor && (
           <div className="space-y-6 animate-in fade-in">
             <div className="bg-gradient-to-r from-amber-500 to-orange-600 text-white p-6 rounded-[32px] shadow-lg">
               <span className="bg-white/20 text-white font-black text-[10px] uppercase px-3 py-1 rounded-full flex items-center gap-1.5 w-fit mb-2">
@@ -5037,14 +5222,58 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
               </span>
               <h2 className="text-xl font-black text-white">🎁 ফ্রি ডাক্তার কনসালটেশন সার্ভিস</h2>
               <p className="text-xs text-amber-100 font-medium mt-1">
-                রোগীদের জন্য ফ্রি ডাক্তার টোকেন ও ভিডিও কনসালটেশন সহায়তা প্রদান করুন।
+                রোগীদের জন্য ফ্রি ডাক্তার টোকেন ও কনসালটেশন সহায়তা সরাসরি এখান থেকেই পরিচালনা করুন।
               </p>
             </div>
-            <div className="bg-white p-8 rounded-[32px] border border-slate-100 text-center space-y-3">
-              <p className="text-xs text-slate-600 font-bold">
-                ফ্রি ডক্টরস কনসালটেশন প্যানেল চালু রয়েছে। মূল ওয়েবসাইট থেকেও ফ্রি ডক্টর টোকেন বুকিং সহায়তা দিতে পারবেন।
+            <FreeDoctorClaimSection profile={currentProfile} isAdmin={false} />
+          </div>
+        )}
+
+        {/* TAB 8: BLOOD DONORS DIRECTORY */}
+        {activeTab === 'blood_donors' && canBloodDonors && (
+          <div className="space-y-5 animate-in fade-in">
+            <div className="bg-gradient-to-r from-rose-700 via-red-700 to-rose-800 text-white p-6 rounded-[32px] shadow-lg">
+              <span className="bg-white/20 text-white font-black text-[10px] uppercase px-3 py-1 rounded-full inline-flex items-center gap-1.5 mb-2">
+                <Droplet size={12} /> রক্তদাতা ডিরেক্টরি ও জরুরি ব্লাড সাপোর্ট
+              </span>
+              <h2 className="text-xl font-black text-white">🩸 রক্তদাতা খুঁজুন ও ডোনার নিবন্ধন করুন</h2>
+              <p className="text-xs text-rose-100 font-medium mt-1">
+                জরুরি রোগীর জন্য গ্রুপ অনুযায়ী রক্তদাতা খুঁজুন এবং ফিল্ড থেকে নতুন রক্তদাতা যোগ করুন।
               </p>
             </div>
+            <BloodDonationSection profile={currentProfile} isAdmin={false} />
+          </div>
+        )}
+
+        {/* TAB 9: AMBULANCE & EMERGENCY SOS */}
+        {activeTab === 'emergency' && canEmergency && (
+          <div className="space-y-5 animate-in fade-in">
+            <div className="bg-gradient-to-r from-red-800 via-rose-800 to-slate-900 text-white p-6 rounded-[32px] shadow-lg">
+              <span className="bg-white/20 text-white font-black text-[10px] uppercase px-3 py-1 rounded-full inline-flex items-center gap-1.5 mb-2">
+                <Ambulance size={12} /> জরুরি অ্যাম্বুলেন্স ও অক্সিজেন সহায়তা
+              </span>
+              <h2 className="text-xl font-black text-white">🚑 জরুরি অ্যাম্বুলেন্স ভাড়া হিসাব ও বুকিং</h2>
+              <p className="text-xs text-rose-100 font-medium mt-1">
+                ফিল্ড পর্যায়ের সংকটাপন্ন রোগীদের জন্য দূরত্ব অনুযায়ী অ্যাম্বুলেন্স ভাড়া নির্ধারণ ও জরুরি সহায়তা দিন।
+              </p>
+            </div>
+            <AmbulanceCalculator hotline="01352669100" />
+          </div>
+        )}
+
+        {/* TAB 10: CHARITY / DONATIONS & MATERNITY FUND */}
+        {activeTab === 'donations' && canDonations && (
+          <div className="space-y-5 animate-in fade-in">
+            <div className="bg-gradient-to-r from-emerald-800 via-teal-800 to-slate-900 text-white p-6 rounded-[32px] shadow-lg">
+              <span className="bg-white/20 text-white font-black text-[10px] uppercase px-3 py-1 rounded-full inline-flex items-center gap-1.5 mb-2">
+                <HeartHandshake size={12} /> মানবসেবা, যাকাত ও সিজার অনুদান ফান্ড
+              </span>
+              <h2 className="text-xl font-black text-white">🤲 মানবসেবা ফান্ড ও দুস্থ রোগী সহায়তা</h2>
+              <p className="text-xs text-emerald-100 font-medium mt-1">
+                অসচ্ছল গর্ভবতী মা ও দুস্থ রোগীদের অনুদান আবেদন ও মানবসেবা কার্যক্রমে সহায়তা করুন।
+              </p>
+            </div>
+            <DonationPortalSection profile={currentProfile} isAdmin={false} />
           </div>
         )}
       </main>

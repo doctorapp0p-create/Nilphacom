@@ -38,6 +38,43 @@ import { SponsorSlide, DurationUnit, SponsorSliderSettings, Profile, Hospital } 
 
 const DEFAULT_DOCTOR_IMAGE = '/src/assets/images/doctor_sponsor_banner_1785435948836.jpg';
 const DEFAULT_HOSPITAL_IMAGE = '/ar_general_hospital.png';
+const HOME_MEDICINE_BANNER_IMAGE = '/src/assets/images/home_medicine_delivery_banner_1796665679663.jpg';
+const HOME_LAB_BANNER_IMAGE = '/src/assets/images/home_lab_checkup_banner_1796665679895.jpg';
+
+export const PROMO_HOME_SERVICE_SLIDES: SponsorSlide[] = [
+  {
+    id: 'slide_home_medicine_delivery',
+    title: 'ঘরে বসেই ওষুধ অর্ডার করুন, ঔষধ পৌঁছে যাবে আপনার বাসায়',
+    subtitle: 'আপনার প্রয়োজনীয় সকল ঔষধ এখন ঘরে বসেই অর্ডার করুন — দ্রুত ও নিরাপদে পৌঁছে যাবে আপনার বাসায়।',
+    badge: '💊 হোম ডেলিভারি সার্ভিস',
+    image: HOME_MEDICINE_BANNER_IMAGE,
+    durationValue: 8,
+    durationUnit: 'seconds',
+    actionType: 'category',
+    actionTarget: 'buy_medicine',
+    buttonText: 'এখনই ঔষধ অর্ডার করুন',
+    contactNumbers: ['01352669100', '01846800973'],
+    isActive: true,
+    order: 2,
+    createdAt: new Date().toISOString()
+  },
+  {
+    id: 'slide_home_lab_checkup',
+    title: 'ঘরে বসেই চেকআপ করুন সকল ধরনের পরীক্ষা-নিরীক্ষা',
+    subtitle: 'পরীক্ষার জন্য আর হসপিটালে আসতে হবে না, বাসায় গিয়ে স্যাম্পল কালেকশন করা হয়। যেখানে খুশি সেখানেই আপনার পরীক্ষা নিরীক্ষা করুন।',
+    badge: '🧪 হোম স্যাম্পল কালেকশন',
+    image: HOME_LAB_BANNER_IMAGE,
+    durationValue: 8,
+    durationUnit: 'seconds',
+    actionType: 'category',
+    actionTarget: 'labtests',
+    buttonText: 'পরীক্ষা-নিরীক্ষা বুক করুন',
+    contactNumbers: ['01352669100', '01846800973'],
+    isActive: true,
+    order: 3,
+    createdAt: new Date().toISOString()
+  }
+];
 
 // High-quality Initial Default Slides
 export const DEFAULT_SPONSOR_SLIDES: SponsorSlide[] = [
@@ -56,13 +93,14 @@ export const DEFAULT_SPONSOR_SLIDES: SponsorSlide[] = [
     order: 1,
     createdAt: new Date().toISOString()
   },
+  ...PROMO_HOME_SERVICE_SLIDES,
   {
     id: 'slide_doctor_consultation',
     title: 'বিশেষজ্ঞ ডক্টর ও স্পন্সরড হাসপাতাল সেবা',
     subtitle: 'আমাদের পার্টনার হাসপাতাল ও অভিজ্ঞ বিশেষজ্ঞ ডাক্তারদের নিয়মিত তথ্য পেতে এবং সরাসরি সিরিয়াল দিতে সাথে থাকুন।',
     badge: '🏥 ফিচার্ড পার্টনার স্পট',
     image: DEFAULT_DOCTOR_IMAGE,
-    durationValue: 10,
+    durationValue: 8,
     durationUnit: 'seconds',
     actionType: 'category',
     actionTarget: 'doctors',
@@ -77,7 +115,7 @@ export const DEFAULT_SPONSOR_SLIDES: SponsorSlide[] = [
     subtitle: 'অসহায় ও দুস্থ রোগীদের জন্য ১০০% বিনামূল্যে বিশেষজ্ঞ ডাক্তার সেবা ও ডায়াগনস্টিক টেস্টে ৫০% ছাড়।',
     badge: '🔥 বিশেষ মানবিক উদ্যোগ',
     image: DEFAULT_DOCTOR_IMAGE,
-    durationValue: 6,
+    durationValue: 8,
     durationUnit: 'seconds',
     actionType: 'category',
     actionTarget: 'free_doctors',
@@ -92,7 +130,7 @@ export const DEFAULT_SPONSOR_SLIDES: SponsorSlide[] = [
     subtitle: 'প্রান্তিক অসচ্ছল গর্ভবতী মায়েদের নিরাপদ ডেলিভারিতে সরাসরি বিকাশ/নগদে আর্থিক সহায়তা।',
     badge: '💖 মাতৃকল্যাণ সহায়তা',
     image: DEFAULT_DOCTOR_IMAGE,
-    durationValue: 7,
+    durationValue: 8,
     durationUnit: 'seconds',
     actionType: 'category',
     actionTarget: 'maternity_donation',
@@ -226,22 +264,60 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
     (typeof s?.title === 'string' && s.title.includes('ডেমো ডাক্তার')) ||
     (typeof s?.subtitle === 'string' && s.subtitle.includes('ডেমো ডাক্তার'));
 
+  const mergePromoSlides = (existingSlides: SponsorSlide[], acknowledgedIds: string[] = []) => {
+    const existingIds = new Set(existingSlides.map(s => s.id));
+    const ackSet = new Set(acknowledgedIds);
+    const missingPromos = PROMO_HOME_SERVICE_SLIDES.filter(
+      promo => !existingIds.has(promo.id) && !ackSet.has(promo.id)
+    );
+    if (missingPromos.length === 0) {
+      return { merged: existingSlides, addedIds: [] as string[] };
+    }
+    // Insert right after the first slide so the new home-service banners rotate prominently
+    const head = existingSlides.slice(0, 1);
+    const tail = existingSlides.slice(1);
+    const merged = [...head, ...missingPromos, ...tail].map((s, idx) => ({ ...s, order: idx + 1 }));
+    return { merged, addedIds: missingPromos.map(p => p.id) };
+  };
+
+  const getLocalAcknowledgedPromoIds = (): string[] => {
+    try {
+      const raw = localStorage.getItem('nilpha_acknowledged_promo_slides');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
   const fetchSlidesData = async () => {
     // 1. Immediately hydrate from localStorage for instant offline rendering
     try {
       const localSaved = localStorage.getItem('nilpha_sponsor_slides');
+      const localAck = getLocalAcknowledgedPromoIds();
       if (localSaved) {
         const parsed = JSON.parse(localSaved);
         if (Array.isArray(parsed) && parsed.length > 0) {
           const cleaned = parsed.filter((s: any) => !isDemoDoctorSlide(s));
-          const finalLocal = cleaned.length > 0 ? cleaned : DEFAULT_SPONSOR_SLIDES;
-          setSlides(finalLocal);
-          localStorage.setItem('nilpha_sponsor_slides', JSON.stringify(finalLocal));
+          const baseLocal = cleaned.length > 0 ? cleaned : DEFAULT_SPONSOR_SLIDES;
+          const { merged, addedIds } = mergePromoSlides(baseLocal, localAck);
+          setSlides(merged);
+          localStorage.setItem('nilpha_sponsor_slides', JSON.stringify(merged));
+          if (addedIds.length > 0) {
+            localStorage.setItem(
+              'nilpha_acknowledged_promo_slides',
+              JSON.stringify(Array.from(new Set([...localAck, ...addedIds])))
+            );
+          }
         } else {
           setSlides(DEFAULT_SPONSOR_SLIDES);
         }
       } else {
         setSlides(DEFAULT_SPONSOR_SLIDES);
+        localStorage.setItem(
+          'nilpha_acknowledged_promo_slides',
+          JSON.stringify(PROMO_HOME_SERVICE_SLIDES.map(p => p.id))
+        );
       }
       const localSettings = localStorage.getItem('nilpha_sponsor_slider_settings');
       if (localSettings) {
@@ -261,16 +337,26 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
         if (data.slides && Array.isArray(data.slides) && data.slides.length > 0) {
           const hadDemo = data.slides.some((s: any) => isDemoDoctorSlide(s));
           const cleaned = data.slides.filter((s: any) => !isDemoDoctorSlide(s));
-          const finalSlides = cleaned.length > 0 ? cleaned : DEFAULT_SPONSOR_SLIDES;
+          const baseSlides = cleaned.length > 0 ? cleaned : DEFAULT_SPONSOR_SLIDES;
+          const remoteAck: string[] = Array.isArray(data.acknowledgedPromoIds) ? data.acknowledgedPromoIds : [];
+          const { merged: finalSlides, addedIds } = mergePromoSlides(baseSlides, remoteAck);
+
           setSlides(finalSlides);
           localStorage.setItem('nilpha_sponsor_slides', JSON.stringify(finalSlides));
 
-          // If Firestore still had demo doctor slides, automatically clean it in Firestore
-          if (hadDemo) {
+          const updatedAck = Array.from(new Set([...remoteAck, ...PROMO_HOME_SERVICE_SLIDES.map(p => p.id)]));
+          localStorage.setItem('nilpha_acknowledged_promo_slides', JSON.stringify(updatedAck));
+
+          // If Firestore still had demo doctor slides or needs new promo slides synced (when admin opens), update Firestore
+          if ((hadDemo || addedIds.length > 0) && isAdmin) {
             try {
-              await setDoc(docRef, { slides: finalSlides }, { merge: true });
+              await setDoc(
+                docRef,
+                { slides: finalSlides, acknowledgedPromoIds: updatedAck },
+                { merge: true }
+              );
             } catch (e) {
-              console.warn("Cleaned demo slides firestore update notice:", e);
+              console.warn("Cleaned/merged slides firestore update notice:", e);
             }
           }
         }
@@ -289,18 +375,23 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
   // Save to Firebase & LocalStorage
   const saveSlidesToStorage = async (newSlides: SponsorSlide[], newSettings?: SponsorSliderSettings) => {
     setSaving(true);
+    const ackIds = Array.from(
+      new Set([...getLocalAcknowledgedPromoIds(), ...PROMO_HOME_SERVICE_SLIDES.map(p => p.id)])
+    );
     try {
       const finalSettings = newSettings || sliderSettings;
       const docRef = doc(db, 'settings', 'sponsor_banner_slider');
       await setDoc(docRef, {
         slides: newSlides,
         settings: finalSettings,
+        acknowledgedPromoIds: ackIds,
         updatedAt: new Date().toISOString()
       }, { merge: true });
 
       // Save to localStorage as well
       localStorage.setItem('nilpha_sponsor_slides', JSON.stringify(newSlides));
       localStorage.setItem('nilpha_sponsor_slider_settings', JSON.stringify(finalSettings));
+      localStorage.setItem('nilpha_acknowledged_promo_slides', JSON.stringify(ackIds));
 
       setSlides(newSlides);
       if (newSettings) setSliderSettings(newSettings);
@@ -310,6 +401,7 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
       // Still update locally
       setSlides(newSlides);
       localStorage.setItem('nilpha_sponsor_slides', JSON.stringify(newSlides));
+      localStorage.setItem('nilpha_acknowledged_promo_slides', JSON.stringify(ackIds));
       alert('সেভ সম্পন্ন হয়েছে (লোকালি আপডেট করা হয়েছে)।');
     } finally {
       setSaving(false);
@@ -493,7 +585,7 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
     <div className="relative group w-full select-none">
       {/* 1. Main Slider Card Container */}
       <div 
-        className="relative overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 text-white rounded-3xl shadow-xl border border-slate-800/90 min-h-[220px] sm:min-h-[240px] flex flex-col justify-between"
+        className="relative overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 text-white rounded-3xl shadow-xl border border-slate-800/90 min-h-[245px] sm:min-h-[270px] flex flex-col justify-between"
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
       >
@@ -514,8 +606,8 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
               referrerPolicy="no-referrer"
             />
             {/* Multi-layer Dark Gradient for perfect text contrast */}
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/75 to-slate-950/30" />
-            <div className="absolute inset-0 bg-radial-to-t from-transparent via-slate-950/40 to-slate-950/80" />
+            <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/75 to-slate-950/25" />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-transparent" />
           </motion.div>
         </AnimatePresence>
 
@@ -563,7 +655,7 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
         </div>
 
         {/* Center / Bottom Content */}
-        <div className="relative z-10 p-4 sm:p-5 pt-0 space-y-2 mt-auto">
+        <div className="relative z-10 p-4 sm:p-5 pt-0 space-y-2.5 mt-auto">
           <AnimatePresence mode="wait">
             <motion.div
               key={currentSlide.id + '_content'}
@@ -571,22 +663,40 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
               transition={{ duration: 0.4 }}
-              className="space-y-1.5 max-w-2xl"
+              className="space-y-2 max-w-2xl"
             >
-
-              <h3 className="text-sm sm:text-base lg:text-lg font-black text-white tracking-wide drop-shadow-md flex items-center gap-2 leading-tight">
+              <h3 className="text-sm sm:text-base lg:text-lg font-black text-white tracking-wide drop-shadow-md flex items-center gap-2 leading-snug">
                 {currentSlide.title}
               </h3>
               {currentSlide.subtitle && (
-                <p className="text-[11px] sm:text-xs text-slate-200 font-medium leading-relaxed drop-shadow line-clamp-2 opacity-95">
+                <p className="text-[11px] sm:text-xs text-slate-100 font-semibold leading-relaxed drop-shadow opacity-95">
                   {currentSlide.subtitle}
                 </p>
+              )}
+              {currentSlide.contactNumbers && currentSlide.contactNumbers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[10px] sm:text-[11px] font-black text-amber-300 flex items-center gap-1">
+                    <Phone size={11} className="text-amber-300" />
+                    যোগাযোগ:
+                  </span>
+                  {currentSlide.contactNumbers.map((num, idx) => (
+                    <a
+                      key={idx}
+                      href={`tel:${num.replace(/[^\d+]/g, '')}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 bg-emerald-500/25 hover:bg-emerald-500/40 backdrop-blur-md text-emerald-100 border border-emerald-400/50 px-2.5 py-0.5 rounded-lg text-[11px] sm:text-xs font-mono font-black tracking-wide transition-colors shadow-sm"
+                    >
+                      <Phone size={10} className="text-emerald-300" />
+                      {num}
+                    </a>
+                  ))}
+                </div>
               )}
             </motion.div>
           </AnimatePresence>
 
           {/* Action Button & Indicator Row */}
-          <div className="flex items-center justify-between gap-3 pt-2">
+          <div className="flex items-center justify-between gap-3 pt-1">
             {currentSlide.buttonText && currentSlide.actionType !== 'none' ? (
               <button
                 onClick={() => handleBannerAction(currentSlide)}
@@ -915,7 +1025,7 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
                         </div>
 
                         {/* Quick Presets */}
-                        <div className="flex gap-1.5 text-[10px]">
+                        <div className="flex flex-wrap gap-1.5 text-[10px]">
                           <button
                             type="button"
                             onClick={() => setEditingSlide({ ...editingSlide, image: DEFAULT_HOSPITAL_IMAGE })}
@@ -929,6 +1039,20 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
                             className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700"
                           >
                             👨‍⚕️ ডক্টর ব্যানার
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSlide({ ...editingSlide, image: HOME_MEDICINE_BANNER_IMAGE })}
+                            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700"
+                          >
+                            💊 ঔষধ হোম ডেলিভারি
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSlide({ ...editingSlide, image: HOME_LAB_BANNER_IMAGE })}
+                            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700"
+                          >
+                            🧪 হোম ল্যাব চেকআপ
                           </button>
                         </div>
                       </div>
@@ -1017,6 +1141,23 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
                     />
                   </div>
 
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-300 block mb-1">যোগাযোগের নাম্বার (ঐচ্ছিক - কমা দিয়ে আলাদা করুন)</label>
+                    <input
+                      type="text"
+                      placeholder="যেমন: 01352669100, 01846800973"
+                      value={(editingSlide.contactNumbers || []).join(', ')}
+                      onChange={(e) => {
+                        const nums = e.target.value
+                          .split(',')
+                          .map(n => n.trim())
+                          .filter(Boolean);
+                        setEditingSlide({ ...editingSlide, contactNumbers: nums });
+                      }}
+                      className="w-full bg-slate-800 border border-slate-700 text-white px-3 py-2 rounded-xl text-xs font-mono"
+                    />
+                  </div>
+
                   {/* 4. Action / Click Target */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
@@ -1043,12 +1184,14 @@ export const SponsorBannerSlider: React.FC<SponsorBannerSliderProps> = ({
                           className="w-full bg-slate-800 border border-slate-700 text-white px-3 py-2 rounded-xl text-xs"
                         >
                           <option value="doctors">👨‍⚕️ বিশেষজ্ঞ ডাক্তার</option>
+                          <option value="buy_medicine">💊 ঔষধ অর্ডার</option>
+                          <option value="labtests">🧪 ল্যাব টেস্ট</option>
+                          <option value="medical_accessories">🩺 মেডিকেল এক্সেসরিজ</option>
                           <option value="free_doctors">🎁 ফ্রি ডাক্তার ও ক্যাম্প</option>
                           <option value="maternity_donation">🤰 মাতৃত্বকালীন সিজার অনুদান</option>
                           <option value="donation">🤲 ডোনেশন ফান্ড</option>
                           <option value="hospitals">🏥 হাসপাতাল লিস্ট</option>
                           <option value="dental">🦷 ডেন্টাল চেম্বার</option>
-                          <option value="labtests">🧪 ল্যাব টেস্ট</option>
                           <option value="emergency">🚨 জরুরি SOS</option>
                         </select>
                       </div>

@@ -482,6 +482,7 @@ export interface SponsorSlide {
   actionType?: 'none' | 'category' | 'hospital' | 'specialty' | 'link' | 'whatsapp';
   actionTarget?: string; // target ID, specialty, or URL
   buttonText?: string;
+  contactNumbers?: string[];
   isActive: boolean;
   order: number;
   startDate?: string;

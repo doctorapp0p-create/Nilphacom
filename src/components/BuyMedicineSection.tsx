@@ -187,6 +187,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
   const [paymentMethod, setPaymentMethod] = useState<'bkash' | 'nagad'>('bkash');
   const [senderNumber, setSenderNumber] = useState('');
   const [transactionId, setTransactionId] = useState('');
+  const [staffReferralCode, setStaffReferralCode] = useState<string>(() => (profile?.referred_by_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase());
   const [placingOrder, setPlacingOrder] = useState(false);
 
   // Custom structured address states for Delivery Checkout
@@ -243,6 +244,9 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       }
       if (profile.village) {
         setDeliveryVillage(profile.village);
+      }
+      if (profile.referred_by_code && !staffReferralCode) {
+        setStaffReferralCode(profile.referred_by_code.trim().toUpperCase());
       }
     }
   }, [profile]);
@@ -590,13 +594,13 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       setAppliedCouponInfo({
         code: cleanCode,
         discountPercent: pct,
-        title: `${matchedShop.shop_name} স্টোর কুপন (৫% দোকান কমিশন)`,
+        title: `${matchedShop.shop_name} অনুমোদিত স্টোর কুপন`,
         shop: matchedShop
       });
       setCouponSuccess(
         pct > 0
-          ? `🏪 "${matchedShop.shop_name}" কুপন (${cleanCode}) যুক্ত হয়েছে! আপনি ${pct}% ছাড় পেয়েছেন ও দোকানটি ৫% কমিশন পাবে।`
-          : `🏪 "${matchedShop.shop_name}" কোড (${cleanCode}) যুক্ত হয়েছে! এই অর্ডারে দোকানটি ৫% কমিশন পাবে।`
+          ? `🏪 "${matchedShop.shop_name}" কুপন (${cleanCode}) যুক্ত হয়েছে! আপনি ${pct}% ছাড় পেয়েছেন।`
+          : `🏪 "${matchedShop.shop_name}" কোড (${cleanCode}) সফলভাবে যুক্ত হয়েছে!`
       );
       return;
     }
@@ -794,7 +798,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       const storeName = shopObj ? shopObj.shop_name : "General Pharmacy Store";
 
       // Resolve 5% commission beneficiary shop
-      const userRefCode = (profile?.referred_by_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase();
+      const userRefCode = (staffReferralCode || profile?.referred_by_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase();
       const refMatchedShop = userRefCode
         ? shops.find(s => s.coupon_code && s.coupon_code.trim().toUpperCase() === userRefCode)
         : null;
@@ -921,7 +925,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
           onClick={() => { setSubTab('my_shop'); setOrderConfirmed(null); setIsCheckingOut(false); }}
           className={`py-2.5 px-2 text-center text-[11px] font-black tracking-tight rounded-xl transition-all ${subTab === 'my_shop' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500'}`}
         >
-          ⚙️ আমার দোকান ও ৫%
+          ⚙️ আমার দোকান
         </button>
         <button
           onClick={() => { setSubTab('register'); setOrderConfirmed(null); setIsCheckingOut(false); setRegisterSuccess(false); }}
@@ -1653,7 +1657,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
 
             {/* Shop Selection (Fulfillment) */}
             <div className="space-y-2">
-              <label className="text-[10px] font-black text-slate-500 uppercase tracking-wide">যে দোকান থেকে ঔষধ নিতে চান (দোকানের নাম্বারে সরাসরি অর্ডার ও ৫% কমিশন)</label>
+              <label className="text-[10px] font-black text-slate-500 uppercase tracking-wide">যে দোকান থেকে ঔষধ নিতে চান (দোকানের নাম্বারে সরাসরি অর্ডার)</label>
               <select
                 required
                 value={selectedShopId}
@@ -1762,6 +1766,25 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
               )}
               {couponError && <p className="text-[11px] font-bold text-rose-600">{couponError}</p>}
               {couponSuccess && <p className="text-[11px] font-bold text-emerald-700">{couponSuccess}</p>}
+            </div>
+
+            {/* Optional Field Staff Referral Code */}
+            <div className="bg-indigo-50/70 border border-indigo-200 p-4 rounded-2xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-black text-indigo-950 flex items-center gap-1.5">
+                  💼 ফিল্ড কর্মী / স্টাফ রেফারেল কোড (যদি থাকে)
+                </label>
+                <span className="text-[9px] font-black bg-indigo-600 text-white px-2 py-0.5 rounded-full">
+                  রেফারেল আইডি
+                </span>
+              </div>
+              <input
+                type="text"
+                value={staffReferralCode}
+                onChange={e => setStaffReferralCode(e.target.value.toUpperCase())}
+                placeholder="স্টাফ রেফার কোড লিখুন (যেমন: STF1234)"
+                className="w-full bg-white border border-indigo-200 rounded-xl py-2 px-3 text-xs font-mono font-black uppercase outline-none focus:border-indigo-500 text-slate-800"
+              />
             </div>
 
             {/* Payment options (Cash on Delivery OR Direct Shop Mobile Payment) */}
@@ -2607,7 +2630,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
               </div>
               <div className="space-y-1">
                 <p className="text-xs font-black text-slate-800">দোকানটি সফলভাবে নিবন্ধিত হয়েছে!</p>
-                <p className="text-[10px] text-slate-500 font-bold">এখন 'আমার দোকান ও ৫%' ট্যাব থেকে আপনার দোকান সাজান এবং ঔষধের তালিকা যুক্ত করুন।</p>
+                <p className="text-[10px] text-slate-500 font-bold">এখন 'আমার দোকান' ট্যাব থেকে আপনার দোকান সাজান এবং ঔষধের তালিকা যুক্ত করুন।</p>
               </div>
               <div className="flex flex-wrap justify-center gap-3 pt-2">
                 <button
