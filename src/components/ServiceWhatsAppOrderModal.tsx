@@ -250,6 +250,7 @@ export const ServiceWhatsAppOrderModal: React.FC<ServiceWhatsAppOrderModalProps>
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
   const [itemName, setItemName] = useState(initialItemName);
+  const [deliverySpeed, setDeliverySpeed] = useState<'standard_12_24h' | 'express_2h'>('standard_12_24h');
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [uploadedImages, setUploadedImages] = useState<UploadedOrderImage[]>([]);
@@ -411,7 +412,7 @@ export const ServiceWhatsAppOrderModal: React.FC<ServiceWhatsAppOrderModalProps>
   };
 
   const config = SERVICE_CONFIGS[serviceType];
-  const generatedMessage = config.generateMessage({
+  const baseGeneratedMessage = config.generateMessage({
     patientName: patientName || '...',
     age: age || '...',
     address: address || '...',
@@ -419,6 +420,15 @@ export const ServiceWhatsAppOrderModal: React.FC<ServiceWhatsAppOrderModalProps>
     itemName: itemName || '...',
     imageUrls: readyUrls
   });
+  const deliveryTimingNote =
+    serviceType === 'medicine' || serviceType === 'accessories'
+      ? `\n• ডেলিভারির সময়: ${
+          deliverySpeed === 'express_2h'
+            ? 'অর্ডার করা থেকে ২ ঘণ্টার মধ্যে (অতিরিক্ত +৳৫০)'
+            : 'অর্ডার শুরুর ১২ থেকে ২৪ ঘণ্টার মধ্যে (অতিরিক্ত চার্জ নেই)'
+        }`
+      : '';
+  const generatedMessage = `${baseGeneratedMessage}${deliveryTimingNote}`;
 
   const validateFields = (): boolean => {
     if (!patientName.trim()) {
@@ -481,14 +491,15 @@ export const ServiceWhatsAppOrderModal: React.FC<ServiceWhatsAppOrderModalProps>
     setIsSubmitting(true);
     logInquiryToFirestore();
 
-    const finalMsg = config.generateMessage({
-      patientName,
-      age,
-      address,
-      phone,
-      itemName: itemName.trim() || (readyUrls.length > 0 ? 'সংযুক্ত ছবির বিবরণ অনুযায়ী' : ''),
-      imageUrls: readyUrls
-    });
+    const finalMsg =
+      config.generateMessage({
+        patientName,
+        age,
+        address,
+        phone,
+        itemName: itemName.trim() || (readyUrls.length > 0 ? 'সংযুক্ত ছবির বিবরণ অনুযায়ী' : ''),
+        imageUrls: readyUrls
+      }) + deliveryTimingNote;
 
     const cleanWhatsappNum = whatsappNumber.replace(/[^0-9]/g, '');
     const whatsappUrl = `https://wa.me/${cleanWhatsappNum}?text=${encodeURIComponent(finalMsg)}`;
@@ -504,14 +515,15 @@ export const ServiceWhatsAppOrderModal: React.FC<ServiceWhatsAppOrderModalProps>
     if (!validateFields()) return;
     logInquiryToFirestore();
 
-    const finalMsg = config.generateMessage({
-      patientName,
-      age,
-      address,
-      phone,
-      itemName: itemName.trim() || 'সংযুক্ত ছবির বিবরণ অনুযায়ী',
-      imageUrls: readyUrls
-    });
+    const finalMsg =
+      config.generateMessage({
+        patientName,
+        age,
+        address,
+        phone,
+        itemName: itemName.trim() || 'সংযুক্ত ছবির বিবরণ অনুযায়ী',
+        imageUrls: readyUrls
+      }) + deliveryTimingNote;
 
     try {
       await navigator.share({
@@ -815,6 +827,40 @@ export const ServiceWhatsAppOrderModal: React.FC<ServiceWhatsAppOrderModalProps>
               <span>💡</span> {config.helperText}
             </p>
           </div>
+
+          {(serviceType === 'medicine' || serviceType === 'accessories') && (
+            <div className="bg-amber-50/70 border border-amber-200 p-2.5 rounded-xl space-y-1.5">
+              <p className="text-[10px] font-black text-slate-800">
+                ⏱️ পণ্য / ঔষধ ডেলিভারির সময় নির্বাচন করুন:
+              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDeliverySpeed('standard_12_24h')}
+                  className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
+                    deliverySpeed === 'standard_12_24h'
+                      ? 'bg-emerald-50 border-emerald-600 text-emerald-950 font-black'
+                      : 'bg-white border-slate-200 text-slate-600 font-bold'
+                  }`}
+                >
+                  <div className="text-[10px]">🕛 ১২-২৪ ঘণ্টার মধ্যে</div>
+                  <div className="text-[9px] text-emerald-700">অতিরিক্ত চার্জ নেই (৳০)</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeliverySpeed('express_2h')}
+                  className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
+                    deliverySpeed === 'express_2h'
+                      ? 'bg-amber-100 border-amber-600 text-amber-950 font-black'
+                      : 'bg-white border-slate-200 text-slate-600 font-bold'
+                  }`}
+                >
+                  <div className="text-[10px]">⚡ ২ ঘণ্টার মধ্যে</div>
+                  <div className="text-[9px] text-amber-700">অতিরিক্ত +৳৫০</div>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Live Message Preview */}
           <div className="space-y-1 pt-0.5">

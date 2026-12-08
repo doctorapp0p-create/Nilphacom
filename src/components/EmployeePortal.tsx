@@ -63,6 +63,7 @@ import {
   STAFF_ORDER_COMMISSION_PERCENT,
   STAFF_SUBSCRIPTION_COMMISSION_BDT
 } from '../services/staffCommissionService';
+import { buildLabOrderItemsWithTubes, calculateRequiredLabTubes } from '../utils/labSpecimenTubes';
 import {
   ALL_MEDICINES_DATA,
   TOP_PHARMA_COMPANIES,
@@ -1267,6 +1268,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [medCustomerPhone, setMedCustomerPhone] = useState('');
   const [medDeliveryAddress, setMedDeliveryAddress] = useState('');
   const [medDeliveryFee, setMedDeliveryFee] = useState<number>(30);
+  const [medDeliverySpeed, setMedDeliverySpeed] = useState<'standard_12_24h' | 'express_2h'>('standard_12_24h');
   const [medPaymentType, setMedPaymentType] = useState<'offline' | 'online'>('offline');
   const [medPaymentMethod, setMedPaymentMethod] = useState<'bkash' | 'nagad'>('bkash');
   const [medTrxId, setMedTrxId] = useState('');
@@ -1404,7 +1406,8 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     return Math.round((medCartSubtotal * medAppliedCoupon.discount_percent) / 100);
   }, [medAppliedCoupon, medCartSubtotal]);
 
-  const medFinalPayable = Math.max(0, medCartSubtotal - medDiscountAmount) + medDeliveryFee;
+  const medExpressFee = medDeliverySpeed === 'express_2h' ? 50 : 0;
+  const medFinalPayable = Math.max(0, medCartSubtotal - medDiscountAmount) + medDeliveryFee + medExpressFee;
 
   const handleApplyMedPromo = (overrideCode?: string) => {
     const code = (overrideCode ?? medPromoInput).trim().toUpperCase();
@@ -1462,6 +1465,14 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           ? '৫ কিমি এরিয়া (৳৫০)'
           : '১০ কিমি এরিয়া (৳৮০)';
 
+      const deliverySpeedLabel =
+        medDeliverySpeed === 'express_2h'
+          ? 'অর্ডার করা থেকে ২ ঘণ্টার মধ্যে দ্রুত ডেলিভারি (+৳৫০)'
+          : 'অর্ডার শুরুর ১২ থেকে ২৪ ঘণ্টার মধ্যে (অতিরিক্ত চার্জ নেই)';
+      const fullDeliveryLabel = `${deliveryLabel} • ${
+        medDeliverySpeed === 'express_2h' ? '২ ঘণ্টার মধ্যে (+৳৫০)' : '১২-২৪ ঘণ্টায় (অতিরিক্ত ৳০)'
+      }`;
+
       const cleanCustomerPhone = medCustomerPhone.trim().replace(/[^0-9]/g, '');
       const matchedPatient = profiles.find(
         p => (p.phone || '').replace(/[^0-9]/g, '') === cleanCustomerPhone
@@ -1474,8 +1485,11 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         order_type: hasMedicine ? 'medicine' : 'accessory',
         amount: discountedAmount,
         original_amount: medCartSubtotal,
-        shipping: medDeliveryFee,
-        delivery_distance_label: deliveryLabel,
+        shipping: medDeliveryFee + medExpressFee,
+        delivery_speed: medDeliverySpeed,
+        delivery_speed_label: deliverySpeedLabel,
+        express_delivery_fee: medExpressFee,
+        delivery_distance_label: fullDeliveryLabel,
         payment_method: medPaymentType === 'offline' ? 'Cash on Delivery (Staff)' : medPaymentMethod,
         payment_type: medPaymentType,
         sender_name: `${currentProfile.full_name} (স্টাফ)`,
@@ -1529,6 +1543,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       setMedOrderSuccess(savedOrder);
       setMedCart([]);
       setMedTrxId('');
+      setMedDeliverySpeed('standard_12_24h');
       setMedAppliedCoupon(null);
       setMedPromoInput('');
       setMedPromoMsg(null);
@@ -1553,6 +1568,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [labPatientPhone, setLabPatientPhone] = useState('');
   const [labPatientAddress, setLabPatientAddress] = useState('');
   const [labCollectionFee, setLabCollectionFee] = useState<number>(0);
+  const [labIncludeReportDelivery, setLabIncludeReportDelivery] = useState<boolean>(true);
   const [labPaymentType, setLabPaymentType] = useState<'offline' | 'online'>('offline');
   const [labPaymentMethod, setLabPaymentMethod] = useState<'bkash' | 'nagad'>('bkash');
   const [labTrxId, setLabTrxId] = useState('');
@@ -1588,17 +1604,33 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     });
   };
 
-  const labCartSubtotal = useMemo(
+  const labTestsBaseSubtotal = useMemo(
     () => labCart.reduce((sum, t) => sum + (t.discountPrice || t.price || 0), 0),
     [labCart]
   );
+
+  const labSpecimenTubes = useMemo(
+    () =>
+      calculateRequiredLabTubes(
+        labCart.map(t => ({ id: t.id, name: t.name, category: t.category || 'Pathology' }))
+      ),
+    [labCart]
+  );
+
+  const labTubesSubtotal = useMemo(
+    () => labSpecimenTubes.reduce((sum, tb) => sum + tb.price * tb.quantity, 0),
+    [labSpecimenTubes]
+  );
+
+  const labCartSubtotal = labTestsBaseSubtotal + labTubesSubtotal;
 
   const labDiscountAmount = useMemo(() => {
     if (!labAppliedCoupon) return 0;
     return Math.round((labCartSubtotal * labAppliedCoupon.discount_percent) / 100);
   }, [labAppliedCoupon, labCartSubtotal]);
 
-  const labFinalPayable = Math.max(0, labCartSubtotal - labDiscountAmount) + labCollectionFee;
+  const labReportDeliveryFee = labIncludeReportDelivery ? 50 : 0;
+  const labFinalPayable = Math.max(0, labCartSubtotal - labDiscountAmount) + labCollectionFee + labReportDeliveryFee;
 
   const handleApplyLabPromo = (overrideCode?: string) => {
     const code = (overrideCode ?? labPromoInput).trim().toUpperCase();
@@ -1644,12 +1676,24 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setIsSubmittingLabOrder(true);
     try {
       await ensureFirebaseAuthSession();
-      const testNames = labCart.map(t => `${t.name} (৳${t.discountPrice || t.price})`).join(', ');
+      const labItemsBreakdown = buildLabOrderItemsWithTubes(
+        labCart.map(t => ({
+          id: t.id,
+          name: t.name,
+          price: t.discountPrice || t.price,
+          quantity: 1,
+          category: t.category || 'lab_test'
+        }))
+      );
+      const testNames = labItemsBreakdown.itemsWithTubes.map(it => `${it.name} (৳${it.price})`).join(', ');
       const discountedAmount = Math.max(0, labCartSubtotal - labDiscountAmount);
-      const collectionLabel =
+      const baseCollectionLabel =
         labCollectionFee === 0
           ? 'ডায়াগনস্টিক সেন্টারে উপস্থিত হয়ে টেস্ট (৳০)'
           : `বাসা থেকে স্যাম্পল সংগ্রহ (৳${labCollectionFee})`;
+      const collectionLabel = labReportDeliveryFee > 0
+        ? `${baseCollectionLabel} + রিপোর্ট ডেলিভারি (৳${labReportDeliveryFee})`
+        : baseCollectionLabel;
 
       const cleanLabPhone = labPatientPhone.trim().replace(/[^0-9]/g, '');
       const matchedLabPatient = profiles.find(
@@ -1663,7 +1707,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         order_type: 'lab_test',
         amount: discountedAmount,
         original_amount: labCartSubtotal,
-        shipping: labCollectionFee,
+        shipping: labCollectionFee + labReportDeliveryFee,
+        sample_collection_fee: labCollectionFee,
+        report_delivery_fee: labReportDeliveryFee,
+        include_report_delivery: labIncludeReportDelivery,
         delivery_distance_label: collectionLabel,
         hospital_name: labHospitalName || 'নির্দিষ্ট কোনো হাসপাতাল নেই',
         payment_method: labPaymentType === 'offline' ? 'Cash at Lab / Sample Collection' : labPaymentMethod,
@@ -1685,13 +1732,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         confirmed_by_staff_code: myStaffCode || currentProfile.id,
         confirmed_by_staff_designation: currentProfile.designation || 'Staff',
         confirmed_at: new Date().toISOString(),
-        items: labCart.map(t => ({
-          id: t.id,
-          name: t.name,
-          price: t.discountPrice || t.price,
-          quantity: 1,
-          category: t.category || 'lab_test'
-        })),
+        items: labItemsBreakdown.itemsWithTubes,
         coupon_code: labAppliedCoupon ? labAppliedCoupon.code : undefined,
         coupon_discount_percent: labAppliedCoupon ? labAppliedCoupon.discount_percent : undefined,
         coupon_discount_amount: labDiscountAmount > 0 ? labDiscountAmount : undefined,
@@ -2872,6 +2913,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           <span>-৳{breakdown.discountAmount} ({breakdown.discountPercent}%)</span>
                         </div>
                       )}
+                      {medOrderSuccess.delivery_speed_label && (
+                        <div className="flex justify-between text-amber-800">
+                          <span>⏱️ ডেলিভারির সময়:</span>
+                          <span>{medOrderSuccess.delivery_speed_label}</span>
+                        </div>
+                      )}
                       <div className="flex justify-between">
                         <span>ডেলিভারি চার্জ:</span>
                         <span>+৳{breakdown.shipping}</span>
@@ -3196,6 +3243,39 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     </select>
                   </div>
 
+                  {/* Product/Medicine Delivery Speed Option */}
+                  <div className="bg-amber-50/80 border border-amber-200 p-3 rounded-2xl space-y-2">
+                    <label className="text-[10px] font-black uppercase text-amber-950 block">
+                      ⏱️ ডেলিভারির সময় (অর্ডার কনফার্ম অপশন) *
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMedDeliverySpeed('standard_12_24h')}
+                        className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          medDeliverySpeed === 'standard_12_24h'
+                            ? 'bg-emerald-50 border-emerald-600 text-emerald-950 font-black'
+                            : 'bg-white border-slate-200 text-slate-600 font-bold'
+                        }`}
+                      >
+                        <div className="text-[11px]">🕛 ১২-২৪ ঘণ্টার মধ্যে</div>
+                        <div className="text-[10px] text-emerald-700 mt-0.5">অতিরিক্ত চার্জ নেই (+৳০)</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMedDeliverySpeed('express_2h')}
+                        className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          medDeliverySpeed === 'express_2h'
+                            ? 'bg-amber-100 border-amber-600 text-amber-950 font-black'
+                            : 'bg-white border-slate-200 text-slate-600 font-bold'
+                        }`}
+                      >
+                        <div className="text-[11px]">⚡ ২ ঘণ্টার মধ্যে</div>
+                        <div className="text-[10px] text-amber-700 mt-0.5">অতিরিক্ত +৳৫০</div>
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Promo Code Section for Staff */}
                   <div className="bg-violet-50/80 border border-violet-200 p-3 rounded-2xl space-y-2">
                     <label className="text-[10px] font-black uppercase text-violet-900 flex items-center gap-1">
@@ -3337,6 +3417,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       <span>ডেলিভারি / ট্রান্সপোর্ট চার্জ:</span>
                       <span>+৳{medDeliveryFee}</span>
                     </div>
+                    <div className={`flex justify-between font-bold ${medExpressFee > 0 ? 'text-amber-300' : 'text-emerald-300'}`}>
+                      <span>⏱️ সময় ({medDeliverySpeed === 'express_2h' ? '২ ঘণ্টার মধ্যে' : '১২-২৪ ঘণ্টায়'}):</span>
+                      <span>{medExpressFee > 0 ? `+৳${medExpressFee}` : '৳০'}</span>
+                    </div>
                     <div className="flex justify-between text-base font-black text-emerald-400 pt-1.5 border-t border-slate-700">
                       <span>সর্বমোট প্রদেয়:</span>
                       <span>৳{medFinalPayable}</span>
@@ -3442,10 +3526,25 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           <span>-৳{breakdown.discountAmount} ({breakdown.discountPercent}%)</span>
                         </div>
                       )}
-                      <div className="flex justify-between">
-                        <span>স্যাম্পল সংগ্রহ চার্জ:</span>
-                        <span>+৳{breakdown.shipping}</span>
-                      </div>
+                      {labOrderSuccess.report_delivery_fee || labOrderSuccess.sample_collection_fee !== undefined ? (
+                        <>
+                          <div className="flex justify-between">
+                            <span>স্যাম্পল সংগ্রহ চার্জ:</span>
+                            <span>+৳{labOrderSuccess.sample_collection_fee ?? 0}</span>
+                          </div>
+                          {(labOrderSuccess.report_delivery_fee ?? 0) > 0 && (
+                            <div className="flex justify-between text-indigo-700">
+                              <span>📄 রিপোর্ট ডেলিভারি চার্জ:</span>
+                              <span>+৳{labOrderSuccess.report_delivery_fee}</span>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="flex justify-between">
+                          <span>স্যাম্পল সংগ্রহ চার্জ:</span>
+                          <span>+৳{breakdown.shipping}</span>
+                        </div>
+                      )}
                       <div className="flex justify-between text-sm font-black text-emerald-800 pt-1 border-t border-emerald-200">
                         <span>সর্বমোট প্রদেয়:</span>
                         <span>৳{breakdown.finalTotal}</span>
@@ -3590,6 +3689,22 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   </div>
                 )}
 
+                {labSpecimenTubes.length > 0 && (
+                  <div className="bg-amber-50/80 border border-amber-200 p-3 rounded-2xl space-y-1.5">
+                    <p className="text-[10px] font-black uppercase text-amber-900">
+                      🧪 স্যাম্পল টিউব ও কন্টেইনার (প্রতি ধরনে ১টি করে):
+                    </p>
+                    <div className="space-y-1">
+                      {labSpecimenTubes.map(tb => (
+                        <div key={tb.id} className="flex items-center justify-between gap-2 text-[11px] font-black text-slate-800">
+                          <span>• {tb.name}</span>
+                          <span className="font-mono text-amber-900 shrink-0">৳{tb.price}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <form onSubmit={handleConfirmLabOrder} className="space-y-3 pt-1">
                   <div className="space-y-1">
                     <label className="text-[10px] font-black uppercase text-slate-600 flex items-center gap-1">
@@ -3673,18 +3788,43 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     />
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600">স্যাম্পল সংগ্রহ মাধ্যম</label>
-                    <select
-                      value={labCollectionFee}
-                      onChange={e => setLabCollectionFee(Number(e.target.value))}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
-                    >
-                      <option value={0}>সেন্টারে গিয়ে টেস্ট (৳০)</option>
-                      <option value={30}>বাসা থেকে স্যাম্পল সংগ্রহ ২ কিমি (৳৩০)</option>
-                      <option value={50}>বাসা থেকে স্যাম্পল সংগ্রহ ৫ কিমি (৳৫০)</option>
-                      <option value={80}>বাসা থেকে স্যাম্পল সংগ্রহ ১০ কিমি (৳৮০)</option>
-                    </select>
+                  <div className="space-y-2">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-black uppercase text-slate-600">স্যাম্পল সংগ্রহ মাধ্যম</label>
+                      <select
+                        value={labCollectionFee}
+                        onChange={e => setLabCollectionFee(Number(e.target.value))}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                      >
+                        <option value={0}>সেন্টারে গিয়ে টেস্ট (৳০)</option>
+                        <option value={30}>বাসা থেকে স্যাম্পল সংগ্রহ ২ কিমি (৳৩০)</option>
+                        <option value={50}>বাসা থেকে স্যাম্পল সংগ্রহ ৫ কিমি (৳৫০)</option>
+                        <option value={80}>বাসা থেকে স্যাম্পল সংগ্রহ ১০ কিমি (৳৮০)</option>
+                      </select>
+                    </div>
+
+                    <label className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border-2 cursor-pointer transition-all ${
+                      labIncludeReportDelivery
+                        ? 'bg-indigo-50 border-indigo-600 text-indigo-950'
+                        : 'bg-slate-50 border-slate-200 text-slate-600'
+                    }`}>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={labIncludeReportDelivery}
+                          onChange={e => setLabIncludeReportDelivery(e.target.checked)}
+                          className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                        />
+                        <span className="text-[11px] font-black">
+                          📄 রিপোর্ট ডেলিভারি (বাসায় পৌঁছে দেওয়া)
+                        </span>
+                      </div>
+                      <span className={`text-[11px] font-black px-2 py-0.5 rounded-lg ${
+                        labIncludeReportDelivery ? 'bg-indigo-600 text-white' : 'bg-slate-200 text-slate-600'
+                      }`}>
+                        +৳৫০
+                      </span>
+                    </label>
                   </div>
 
                   {/* Promo Code Section for Lab Tests */}
@@ -3811,8 +3951,14 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   <div className="bg-slate-900 text-white p-4 rounded-2xl space-y-1.5 text-xs">
                     <div className="flex justify-between text-slate-300 font-bold">
                       <span>টেস্ট ফি মোট:</span>
-                      <span>৳{labCartSubtotal}</span>
+                      <span>৳{labTestsBaseSubtotal}</span>
                     </div>
+                    {labTubesSubtotal > 0 && (
+                      <div className="flex justify-between text-amber-300 font-bold">
+                        <span>টিউব ও কন্টেইনার ({labSpecimenTubes.length}টি):</span>
+                        <span>+৳{labTubesSubtotal}</span>
+                      </div>
+                    )}
                     {labDiscountAmount > 0 && (
                       <div className="flex justify-between text-pink-300 font-bold">
                         <span>প্রোমো ছাড় ({labAppliedCoupon?.code}):</span>
@@ -3823,6 +3969,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       <span>স্যাম্পল সংগ্রহ চার্জ:</span>
                       <span>+৳{labCollectionFee}</span>
                     </div>
+                    {labReportDeliveryFee > 0 && (
+                      <div className="flex justify-between text-sky-300 font-bold">
+                        <span>📄 রিপোর্ট ডেলিভারি চার্জ:</span>
+                        <span>+৳{labReportDeliveryFee}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-base font-black text-emerald-400 pt-1.5 border-t border-slate-700">
                       <span>সর্বমোট প্রদেয়:</span>
                       <span>৳{labFinalPayable}</span>
@@ -4175,10 +4327,31 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                                   : '৳০'}
                               </span>
                             </div>
-                            <div className="flex justify-between font-bold text-slate-700">
-                              <span>ডেলিভারি / স্যাম্পল চার্জ:</span>
-                              <span>+৳{breakdown.shipping}</span>
-                            </div>
+                            {order.order_type === 'lab_test' && (breakdown.reportDeliveryFee || breakdown.sampleCollectionFee !== undefined) ? (
+                              <>
+                                <div className="flex justify-between font-bold text-slate-700">
+                                  <span>স্যাম্পল কালেকশন চার্জ:</span>
+                                  <span>+৳{breakdown.sampleCollectionFee ?? 0}</span>
+                                </div>
+                                {(breakdown.reportDeliveryFee ?? 0) > 0 && (
+                                  <div className="flex justify-between font-black text-indigo-700">
+                                    <span>📄 রিপোর্ট ডেলিভারি চার্জ:</span>
+                                    <span>+৳{breakdown.reportDeliveryFee}</span>
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <div className="flex justify-between font-bold text-slate-700">
+                                <span>ডেলিভারি / স্যাম্পল চার্জ:</span>
+                                <span>+৳{breakdown.shipping}</span>
+                              </div>
+                            )}
+                            {order.delivery_speed_label && (
+                              <div className="flex justify-between font-bold text-amber-800">
+                                <span>⏱️ ডেলিভারির সময়:</span>
+                                <span>{order.delivery_speed_label}</span>
+                              </div>
+                            )}
                             <div className="flex justify-between text-sm font-black text-emerald-800 pt-1 border-t border-emerald-200">
                               <span>সর্বমোট প্রদেয় বিল:</span>
                               <span>৳{breakdown.finalTotal}</span>

@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { LAB_TEST_ITEMS, LabTestItem } from '../data/labTestData';
+import { calculateRequiredLabTubes } from '../utils/labSpecimenTubes';
 import { Search, ShoppingCart, Percent, Share2, Trash2, CheckCircle2, RotateCcw, User, Phone, Plus, Minus, Tag, FileText, Building, MapPin } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CLINICS } from '../../constants';
@@ -20,6 +21,8 @@ export const AdminLabBillBuilder: React.FC<AdminLabBillBuilderProps> = ({ hospit
   const [selectedHospitalId, setSelectedHospitalId] = useState<string>('');
   const [discountType, setDiscountType] = useState<'percent' | 'taka'>('percent');
   const [discountValue, setDiscountValue] = useState<number>(0);
+  const [sampleCollectionFee, setSampleCollectionFee] = useState<number>(0);
+  const [includeReportDelivery, setIncludeReportDelivery] = useState<boolean>(true);
 
   const hospitalsList = useMemo(() => {
     return hospitals && hospitals.length > 0 ? hospitals : CLINICS;
@@ -52,6 +55,8 @@ export const AdminLabBillBuilder: React.FC<AdminLabBillBuilderProps> = ({ hospit
     setPatientPhone('');
     setPatientAddress('');
     setDiscountValue(0);
+    setSampleCollectionFee(0);
+    setIncludeReportDelivery(true);
     setSelectedHospitalId('');
   };
 
@@ -62,9 +67,20 @@ export const AdminLabBillBuilder: React.FC<AdminLabBillBuilderProps> = ({ hospit
   };
 
   // Calculations
-  const subTotal = useMemo(() => {
+  const testsSubTotal = useMemo(() => {
     return basket.reduce((acc, item) => acc + item.price, 0);
   }, [basket]);
+
+  const requiredTubes = useMemo(() => {
+    return calculateRequiredLabTubes(basket);
+  }, [basket]);
+
+  const tubesSubTotal = useMemo(() => {
+    return requiredTubes.reduce((acc, tb) => acc + tb.price * tb.quantity, 0);
+  }, [requiredTubes]);
+
+  const reportDeliveryFee = includeReportDelivery ? 50 : 0;
+  const subTotal = testsSubTotal + tubesSubTotal;
 
   const discountAmount = useMemo(() => {
     if (discountType === 'percent') {
@@ -74,8 +90,8 @@ export const AdminLabBillBuilder: React.FC<AdminLabBillBuilderProps> = ({ hospit
   }, [subTotal, discountValue, discountType]);
 
   const grandTotal = useMemo(() => {
-    return Math.max(0, subTotal - discountAmount);
-  }, [subTotal, discountAmount]);
+    return Math.max(0, subTotal - discountAmount) + sampleCollectionFee + reportDeliveryFee;
+  }, [subTotal, discountAmount, sampleCollectionFee, reportDeliveryFee]);
 
   // Share template on WhatsApp
   const handleShareWhatsApp = () => {
@@ -104,17 +120,31 @@ export const AdminLabBillBuilder: React.FC<AdminLabBillBuilderProps> = ({ hospit
       return `${toBn(idx + 1)}. ${item.name} — ৳${toBn(item.price)}`;
     }).join('\n');
 
+    const tubesBody = requiredTubes.length > 0
+      ? `\n\n🧪 *প্রয়োজনীয় স্যাম্পল টিউব / কন্টেইনার:*\n` +
+        requiredTubes.map((tb, idx) => `${toBn(idx + 1)}. ${tb.name} — ৳${toBn(tb.price)}`).join('\n')
+      : '';
+
     let messageFoot = `\n\n-------------------------------\n`;
-    messageFoot += `💵 *মোট টেস্ট ফি:* ৳${toBn(subTotal)}\n`;
+    messageFoot += `💵 *মোট টেস্ট ফি:* ৳${toBn(testsSubTotal)}\n`;
+    if (tubesSubTotal > 0) {
+      messageFoot += `🧪 *টিউব / কন্টেইনার চার্জ:* ৳${toBn(tubesSubTotal)}\n`;
+    }
     if (discountAmount > 0) {
       messageFoot += `🎁 *ডিসকাউন্ট (${discountType === 'percent' ? toBn(discountValue) + '%' : '৳' + toBn(discountValue)}):* -৳${toBn(discountAmount)}\n`;
+    }
+    if (sampleCollectionFee > 0) {
+      messageFoot += `🚗 *স্যাম্পল কালেকশন চার্জ:* ৳${toBn(sampleCollectionFee)}\n`;
+    }
+    if (reportDeliveryFee > 0) {
+      messageFoot += `📄 *রিপোর্ট ডেলিভারি চার্জ:* +৳${toBn(reportDeliveryFee)}\n`;
     }
     messageFoot += `👉 *সর্বমোট প্রদেয় বিল:* *৳${toBn(grandTotal)}*\n`;
     messageFoot += `-------------------------------\n\n`;
     messageFoot += `💬 *সিরিয়াল ও যোগাযোগের জন্য কল করুন:* ০১৫১৮৩৯৫৭৭২\n`;
     messageFoot += `🌐 *ভিজিট করুন:* https://nilpha.com`;
 
-    const fullMessage = messageHead + messageBody + messageFoot;
+    const fullMessage = messageHead + messageBody + tubesBody + messageFoot;
     const encoded = encodeURIComponent(fullMessage);
     
     // Normalize target phone number if provided or fallback to hotline
@@ -298,6 +328,22 @@ export const AdminLabBillBuilder: React.FC<AdminLabBillBuilderProps> = ({ hospit
                 ))}
               </div>
 
+              {requiredTubes.length > 0 && (
+                <div className="bg-amber-50/80 border border-amber-200 p-3 rounded-2xl space-y-1.5">
+                  <p className="text-[10px] font-black uppercase text-amber-900">
+                    🧪 স্যাম্পল টিউব ও কন্টেইনার (প্রতি ধরনে ১টি করে):
+                  </p>
+                  <div className="space-y-1">
+                    {requiredTubes.map(tb => (
+                      <div key={tb.id} className="flex justify-between items-center text-[11px] font-black text-slate-800">
+                        <span>• {tb.name}</span>
+                        <span className="font-mono text-amber-900">৳{toBn(tb.price)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Patient Details Input */}
               <div className="space-y-3 bg-slate-50/50 p-4 rounded-3xl border border-slate-100/80">
                 <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest pl-1">রোগী ও সেন্টারের তথ্য (ঐচ্ছিক)</h4>
@@ -412,9 +458,16 @@ export const AdminLabBillBuilder: React.FC<AdminLabBillBuilderProps> = ({ hospit
                 )}
                 
                 <div className="flex justify-between items-center text-xs font-bold text-slate-500">
-                  <span>মোট বিল ফি</span>
-                  <span>৳{toBn(subTotal)}</span>
+                  <span>মোট টেস্ট ফি</span>
+                  <span>৳{toBn(testsSubTotal)}</span>
                 </div>
+
+                {tubesSubTotal > 0 && (
+                  <div className="flex justify-between items-center text-xs font-bold text-amber-700">
+                    <span>টিউব ও কন্টেইনার ({toBn(requiredTubes.length)}টি)</span>
+                    <span>+৳{toBn(tubesSubTotal)}</span>
+                  </div>
+                )}
                 
                 {discountAmount > 0 && (
                   <div className="flex justify-between items-center text-xs font-bold text-rose-500 animate-in fade-in">
@@ -422,6 +475,35 @@ export const AdminLabBillBuilder: React.FC<AdminLabBillBuilderProps> = ({ hospit
                     <span>-৳{toBn(discountAmount)}</span>
                   </div>
                 )}
+
+                <div className="space-y-2 pt-2 border-t border-slate-200/70">
+                  <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-600">
+                    <span>স্যাম্পল কালেকশন ফি</span>
+                    <select
+                      value={sampleCollectionFee}
+                      onChange={e => setSampleCollectionFee(Number(e.target.value))}
+                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-800 outline-none"
+                    >
+                      <option value={0}>সেন্টারে (৳০)</option>
+                      <option value={30}>২ কিমি (৳৩০)</option>
+                      <option value={50}>৫ কিমি (৳৫০)</option>
+                      <option value={80}>১০ কিমি (৳৮০)</option>
+                    </select>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-2 text-xs font-bold text-indigo-700 cursor-pointer">
+                    <span className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={includeReportDelivery}
+                        onChange={e => setIncludeReportDelivery(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer"
+                      />
+                      📄 রিপোর্ট ডেলিভারি চার্জ
+                    </span>
+                    <span className="font-mono">{reportDeliveryFee > 0 ? `+৳${toBn(reportDeliveryFee)}` : '৳০'}</span>
+                  </label>
+                </div>
 
                 <div className="h-px bg-slate-200/60 my-1" />
 

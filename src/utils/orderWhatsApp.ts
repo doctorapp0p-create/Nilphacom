@@ -32,6 +32,9 @@ export interface OrderBreakdown {
   discountPercent: number;
   discountedSubtotal: number;
   shipping: number;
+  sampleCollectionFee?: number;
+  reportDeliveryFee?: number;
+  expressDeliveryFee?: number;
   finalTotal: number;
 }
 
@@ -56,6 +59,18 @@ export const getOrderBreakdown = (order: Partial<Order>): OrderBreakdown => {
     (originalAmount > 0 && discountAmount > 0 ? Math.round((discountAmount / originalAmount) * 100) : 0);
 
   const shipping = Math.max(0, Number(order.shipping) || 0);
+  const sampleCollectionFee =
+    order.sample_collection_fee !== undefined
+      ? Math.max(0, Number(order.sample_collection_fee) || 0)
+      : undefined;
+  const reportDeliveryFee =
+    order.report_delivery_fee !== undefined
+      ? Math.max(0, Number(order.report_delivery_fee) || 0)
+      : undefined;
+  const expressDeliveryFee =
+    order.express_delivery_fee !== undefined
+      ? Math.max(0, Number(order.express_delivery_fee) || 0)
+      : undefined;
   const finalTotal = netAmount + shipping;
 
   return {
@@ -64,6 +79,9 @@ export const getOrderBreakdown = (order: Partial<Order>): OrderBreakdown => {
     discountPercent,
     discountedSubtotal: netAmount,
     shipping,
+    sampleCollectionFee,
+    reportDeliveryFee,
+    expressDeliveryFee,
     finalTotal
   };
 };
@@ -172,11 +190,29 @@ export const buildOrderWhatsAppMessage = (
   } else {
     lines.push('• ডিসকাউন্ট / ছাড়: ৳০');
   }
-  lines.push(
-    `• ডেলিভারি / স্যাম্পল সংগ্রহ চার্জ: ৳${breakdown.shipping}${
-      order.delivery_distance_label ? ` (${order.delivery_distance_label})` : ''
-    }`
-  );
+  if (order.order_type === 'lab_test' && (breakdown.reportDeliveryFee || breakdown.sampleCollectionFee !== undefined)) {
+    lines.push(`• স্যাম্পল কালেকশন / যাতায়াত চার্জ: ৳${breakdown.sampleCollectionFee ?? 0}`);
+    if (breakdown.reportDeliveryFee && breakdown.reportDeliveryFee > 0) {
+      lines.push(`• 📄 রিপোর্ট ডেলিভারি চার্জ (অতিরিক্ত): +৳${breakdown.reportDeliveryFee}`);
+    }
+    lines.push(
+      `• মোট কালেকশন ও রিপোর্ট ডেলিভারি চার্জ: ৳${breakdown.shipping}${
+        order.delivery_distance_label ? ` (${order.delivery_distance_label})` : ''
+      }`
+    );
+  } else {
+    if (order.delivery_speed_label) {
+      lines.push(`• ⏱️ ডেলিভারির সময়: ${order.delivery_speed_label}`);
+    }
+    if (breakdown.expressDeliveryFee && breakdown.expressDeliveryFee > 0) {
+      lines.push(`• ⚡ দ্রুত ডেলিভারি (২ ঘণ্টার মধ্যে) চার্জ: +৳${breakdown.expressDeliveryFee}`);
+    }
+    lines.push(
+      `• ডেলিভারি / স্যাম্পল সংগ্রহ চার্জ: ৳${breakdown.shipping}${
+        order.delivery_distance_label ? ` (${order.delivery_distance_label})` : ''
+      }`
+    );
+  }
   lines.push(`• *সর্বমোট প্রদেয় বিল: ৳${breakdown.finalTotal} টাকা*`);
   lines.push('');
 

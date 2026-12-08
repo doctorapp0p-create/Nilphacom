@@ -188,6 +188,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
   const [senderNumber, setSenderNumber] = useState('');
   const [transactionId, setTransactionId] = useState('');
   const [staffReferralCode, setStaffReferralCode] = useState<string>(() => (profile?.referred_by_code || localStorage.getItem('prefilled_referral_code') || '').trim().toUpperCase());
+  const [deliverySpeed, setDeliverySpeed] = useState<'standard_12_24h' | 'express_2h'>('standard_12_24h');
   const [placingOrder, setPlacingOrder] = useState(false);
 
   // Custom structured address states for Delivery Checkout
@@ -746,13 +747,16 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
     return 50;
   }, [selectedShopObj]);
 
+  const expressDeliveryFee = deliverySpeed === 'express_2h' ? 50 : 0;
+  const totalDeliveryFee = activeDeliveryFee + expressDeliveryFee;
+
   const checkoutDiscountAmount = useMemo(() => {
     if (!appliedCouponInfo || appliedCouponInfo.discountPercent <= 0) return 0;
     return Math.round((cartTotal * appliedCouponInfo.discountPercent) / 100);
   }, [cartTotal, appliedCouponInfo]);
 
   const netProductAmount = Math.max(0, cartTotal - checkoutDiscountAmount);
-  const grandTotalPayable = netProductAmount + activeDeliveryFee;
+  const grandTotalPayable = netProductAmount + totalDeliveryFee;
 
   // Handle Order Submit
   const handlePlaceOrder = async (e: React.FormEvent) => {
@@ -840,7 +844,17 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
         order_type: hasEquipment && cart.every(i => i.product.category === 'equipment') ? 'accessory' : 'medicine',
         amount: netProductAmount,
         original_amount: cartTotal,
-        shipping: activeDeliveryFee,
+        shipping: totalDeliveryFee,
+        delivery_speed: deliverySpeed,
+        delivery_speed_label:
+          deliverySpeed === 'express_2h'
+            ? 'অর্ডার করা থেকে ২ ঘণ্টার মধ্যে দ্রুত ডেলিভারি (+৳৫০)'
+            : 'অর্ডার শুরুর ১২ থেকে ২৪ ঘণ্টার মধ্যে (অতিরিক্ত চার্জ নেই)',
+        express_delivery_fee: expressDeliveryFee,
+        delivery_distance_label:
+          deliverySpeed === 'express_2h'
+            ? `দোকান ডেলিভারি (৳${activeDeliveryFee}) + ২ ঘণ্টার মধ্যে জরুরি ডেলিভারি (+৳৫০)`
+            : `দোকান ডেলিভারি (৳${activeDeliveryFee}) • ১২-২৪ ঘণ্টার মধ্যে (অতিরিক্ত ৳০)`,
         payment_method: isCod
           ? `ক্যাশ অন ডেলিভারি (দোকান: ${shopObj?.phone || ''})`
           : `${paymentMethod === 'bkash' ? 'bKash' : 'Nagad'} (দোকানের নাম্বার: ${
@@ -896,6 +910,7 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
       setIsCheckingOut(false);
       setSenderNumber('');
       setTransactionId('');
+      setDeliverySpeed('standard_12_24h');
       handleRemoveCheckoutCoupon();
     } catch (e) {
       console.error("Error creating order:", e);
@@ -1787,6 +1802,55 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
               />
             </div>
 
+            {/* Delivery Speed Selection (2 Hours +50 BDT vs 12-24 Hours Standard) */}
+            <div className="bg-amber-50/70 border border-amber-200 p-4 rounded-2xl space-y-2.5">
+              <label className="text-[11px] font-black text-slate-900 flex items-center gap-1.5">
+                <Clock size={14} className="text-amber-600" />
+                পণ্য / ঔষধ ডেলিভারির সময় নির্বাচন করুন (অর্ডার কনফার্ম অপশন) *
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDeliverySpeed('standard_12_24h')}
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                    deliverySpeed === 'standard_12_24h'
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-950 shadow-sm'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black">🕛 ১২ থেকে ২৪ ঘণ্টার মধ্যে</span>
+                    <span className="text-[10px] font-black bg-emerald-600 text-white px-2 py-0.5 rounded-full">
+                      অতিরিক্ত ৳০
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-bold text-slate-600 mt-1">
+                    অর্ডার শুরুর ১২ থেকে ২৪ ঘণ্টার মধ্যে পেতে চাইলে অতিরিক্ত কোনো টাকা লাগবে না
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDeliverySpeed('express_2h')}
+                  className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                    deliverySpeed === 'express_2h'
+                      ? 'border-amber-600 bg-amber-100/80 text-amber-950 shadow-sm'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black">⚡ ২ ঘণ্টার মধ্যে ডেলিভারি</span>
+                    <span className="text-[10px] font-black bg-amber-600 text-white px-2 py-0.5 rounded-full">
+                      +৳৫০
+                    </span>
+                  </div>
+                  <p className="text-[10px] font-bold text-slate-600 mt-1">
+                    অর্ডার করা থেকে ২ ঘণ্টার মধ্যে দ্রুত পেতে চাইলে অতিরিক্ত ৫০ টাকা যুক্ত হবে
+                  </p>
+                </button>
+              </div>
+            </div>
+
             {/* Payment options (Cash on Delivery OR Direct Shop Mobile Payment) */}
             <div className="bg-slate-50 border p-5 rounded-2xl space-y-4">
               <h4 className="text-[11px] font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
@@ -1913,8 +1977,14 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span>ডেলিভারি চার্জ:</span>
+                  <span>ডেলিভারি চার্জ (দোকান):</span>
                   <span>৳{activeDeliveryFee}</span>
+                </div>
+                <div className={`flex justify-between ${expressDeliveryFee > 0 ? 'text-amber-700 font-black' : 'text-emerald-700'}`}>
+                  <span>
+                    ⏱️ ডেলিভারির সময় ({deliverySpeed === 'express_2h' ? '২ ঘণ্টার মধ্যে' : '১২-২৪ ঘণ্টার মধ্যে'}):
+                  </span>
+                  <span>{expressDeliveryFee > 0 ? `+৳${expressDeliveryFee}` : '৳০ (অতিরিক্ত চার্জ নেই)'}</span>
                 </div>
                 <div className="flex justify-between text-sm font-black text-slate-900 pt-1.5 border-t border-slate-100">
                   <span>সর্বমোট বিল:</span>
@@ -1970,6 +2040,17 @@ export function BuyMedicineSection({ user, profile, db, onOpenAuth, initialCateg
                 >
                   <MapPin size={12} /> ম্যাপে দোকানের লোকেশন দেখুন <ExternalLink size={10} />
                 </a>
+              </div>
+            )}
+            {confirmedOrderRecord?.order?.delivery_speed_label && (
+              <div className="bg-amber-50 border border-amber-200 p-2.5 rounded-xl text-[11px] font-black text-amber-900">
+                ⏱️ ডেলিভারির সময়: {confirmedOrderRecord.order.delivery_speed_label}
+              </div>
+            )}
+            {confirmedOrderRecord?.order && (
+              <div className="flex justify-between items-center text-xs font-black text-slate-800 pt-1">
+                <span>সর্বমোট বিল (ডেলিভারি সহ):</span>
+                <span className="text-emerald-700">৳{(confirmedOrderRecord.order.amount || 0) + (confirmedOrderRecord.order.shipping || 0)}</span>
               </div>
             )}
             <p className="text-[10px] text-slate-500 font-bold leading-normal pt-1 border-t">

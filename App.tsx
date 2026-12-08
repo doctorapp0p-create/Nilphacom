@@ -70,6 +70,7 @@ import { AdminEmployeeManager } from './src/components/AdminEmployeeManager';
 import { EmployeePortal } from './src/components/EmployeePortal';
 import { AdminBackupExportSection } from './src/components/AdminBackupExportSection';
 import { buildOrderWhatsAppMessage, buildWhatsAppHref, getOrderBreakdown } from './src/utils/orderWhatsApp';
+import { buildLabOrderItemsWithTubes, calculateRequiredLabTubes } from './src/utils/labSpecimenTubes';
 import { creditOrderCommissionToStaff, reverseOrderCommissionForStaff, resolveEmployeeProfile, STAFF_ORDER_COMMISSION_PERCENT } from './src/services/staffCommissionService';
 import { Share2, Bot, Video, Microscope, Ambulance, Star, ShieldCheck, Zap, MessageSquare, ArrowRight, X, Download, Smartphone, Stethoscope, Percent, MapPin, Calendar, Clock, Phone, BadgeCheck, Search, ChevronRight, FileText, Youtube, User, HelpCircle, Wallet, LogOut, Gift, Building, HeartHandshake, Baby, Heart, CreditCard, Plus, CheckCircle2, AlertCircle, RefreshCw, Tag, Camera, Database, Copy, Check, Pill, Package, Edit3 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -2286,12 +2287,29 @@ const AdminDashboard: React.FC<{
                         <div className="space-y-1">
                           <p className="text-[10px] font-black uppercase text-slate-400 tracking-wider">পণ্যের বিবরণ / সার্ভিস</p>
                           <p className="font-extrabold text-slate-900">📝 {order.item_name}</p>
+                          {Array.isArray(order.items) && order.items.length > 0 && (
+                            <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 space-y-1 mt-1">
+                              {order.items.map((it, idx) => (
+                                <div key={idx} className="flex justify-between gap-2 text-[10px] font-bold text-slate-700">
+                                  <span className={it.category === 'specimen_tube' ? 'text-indigo-700 font-black' : ''}>
+                                    {it.category === 'specimen_tube' ? '🧪 ' : `${idx + 1}. `}{it.name} × {it.quantity || 1}
+                                  </span>
+                                  <span className="font-mono shrink-0">৳{(Number(it.price) || 0) * (Number(it.quantity) || 1)}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                           {order.hospital_name && (
                             <p className="text-[11px] text-blue-600 font-bold">🏥 {order.hospital_name}</p>
                           )}
                           <p className="text-[11px] text-slate-600 pt-1">
-                            💰 সার্ভিস ফি: ৳{order.amount} | 🚗 ট্রান্সপোর্ট চার্জ: ৳{order.shipping || 0}
+                            💰 সার্ভিস ফি: ৳{order.amount} | 🚗 {order.order_type === 'lab_test' && (order.report_delivery_fee || order.sample_collection_fee !== undefined) ? `স্যাম্পল: ৳${order.sample_collection_fee ?? 0} + রিপোর্ট ডেলিভারি: ৳${order.report_delivery_fee ?? 0}` : `ডেলিভারি/ট্রান্সপোর্ট চার্জ: ৳${order.shipping || 0}`}
                           </p>
+                          {order.delivery_speed_label && (
+                            <p className="text-[10px] text-amber-700 font-black bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 inline-block">
+                              ⏱️ ডেলিভারির সময়: {order.delivery_speed_label}
+                            </p>
+                          )}
                           {order.coupon_code && (
                             <p className="text-[10px] text-pink-600 font-extrabold flex items-center gap-1 bg-pink-50 p-1.5 rounded-lg border border-pink-100">
                               🎟️ কুপন: <span className="font-mono font-black">{order.coupon_code}</span> ({order.coupon_discount_percent}% ছাড় - ৳{order.coupon_discount_amount || 0})
@@ -4067,6 +4085,7 @@ export default function App() {
   const [patientName, setPatientName] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [deliveryDistance, setDeliveryDistance] = useState<'within_2km' | 'around_5km' | 'around_10km' | 'none'>('within_2km');
+  const [includeReportDelivery, setIncludeReportDelivery] = useState(true);
   const [tickerMessage, setTickerMessage] = useState('Nilpha-তে আপনাকে স্বাগত! ডাক্তার চেম্বারে বসার সময় এবং ডাক্তার ফি চূড়ান্ত জানার জন্য আমাদের হট লাইন নাম্বারে যোগাযোগ করুন। যেকোনো প্রয়োজনে কল করুন: ০১৩৫২৬৬৯১০০');
 
   // Specialty Scroll Ref
@@ -4078,7 +4097,7 @@ export default function App() {
   const [selectedLocation, setSelectedLocation] = useState<string | null>(null);
 
   // Multi-Order Cart State
-  const [cart, setCart] = useState<{id: string, name: string, price: number, type: 'test' | 'emergency'}[]>([]);
+  const [cart, setCart] = useState<{id: string, name: string, price: number, type: 'test' | 'emergency', category?: string}[]>([]);
 
   // Search States
   const [searchTerm, setSearchTerm] = useState('');
@@ -4413,16 +4432,22 @@ export default function App() {
       alert('রোগীর নাম এবং ফোন নম্বর দিন।');
       return;
     }
-    const transportFee = 
+    const sampleCollectionFee = 
       deliveryDistance === 'within_2km' ? 30 :
       deliveryDistance === 'around_5km' ? 50 :
       deliveryDistance === 'around_10km' ? 80 : 0;
+    const reportDeliveryFee = showPayment.isTest && includeReportDelivery ? 50 : 0;
+    const transportFee = sampleCollectionFee + reportDeliveryFee;
 
-    const distanceLabel = 
+    const baseDistanceLabel = 
       deliveryDistance === 'within_2km' ? 'নীলফামারী শহর (২ কিমি)' :
       deliveryDistance === 'around_5km' ? 'নীলফামারী শহর (৫ কিমি)' :
       deliveryDistance === 'around_10km' ? 'নীলফামারী শহর (১০ কিমি)' :
       'সরাসরি চেম্বার/সেন্টার';
+    const distanceLabel =
+      showPayment.isTest && reportDeliveryFee > 0
+        ? `${baseDistanceLabel} + রিপোর্ট ডেলিভারি (৳৫০)`
+        : baseDistanceLabel;
 
     const couponDiscPct = appliedCoupon ? appliedCoupon.discount_percent : 0;
     const couponDiscAmt = appliedCoupon ? Math.round((showPayment.amount * couponDiscPct) / 100) : 0;
@@ -4448,6 +4473,9 @@ export default function App() {
       amount: discServiceAmount,
       original_amount: showPayment.amount,
       shipping: transportFee,
+      sample_collection_fee: showPayment.isTest ? sampleCollectionFee : undefined,
+      report_delivery_fee: showPayment.isTest ? reportDeliveryFee : undefined,
+      include_report_delivery: showPayment.isTest ? includeReportDelivery : undefined,
       delivery_distance_label: distanceLabel,
       payment_method: paymentType === 'offline' ? 'ক্যাশ অন সার্ভিস' : (paymentMethod || 'bkash'),
       payment_type: paymentType,
@@ -7950,7 +7978,7 @@ export default function App() {
     window.location.reload();
   };
 
-  const toggleCartItem = (item: {id: string, name: string, price: number, type: 'test' | 'emergency'}) => {
+  const toggleCartItem = (item: {id: string, name: string, price: number, type: 'test' | 'emergency', category?: string}) => {
     setCart(prev => {
       const exists = prev.find(i => i.id === item.id);
       if (exists) return prev.filter(i => i.id !== item.id);
@@ -7960,22 +7988,38 @@ export default function App() {
 
   const startCheckout = () => {
     if (cart.length === 0) return;
-    const totalAmount = cart.reduce((sum, item) => sum + item.price, 0);
-    const itemNames = cart.map(i => i.name).join(', ');
     const hasEmergency = cart.some(i => i.type === 'emergency');
     const hasTest = cart.some(i => i.type === 'test');
     const shipping = hasEmergency ? 100 : 0;
-    
+
     if (!patientName && profile?.full_name) setPatientName(profile.full_name);
     if (!contactPhone && profile?.phone) setContactPhone(profile.phone);
-    
-    const cartOrderItems = cart.map(c => ({
+
+    const testCartItems = cart.filter(c => c.type === 'test');
+    const emergencyCartItems = cart.filter(c => c.type !== 'test');
+
+    const labItemsBreakdown = buildLabOrderItemsWithTubes(
+      testCartItems.map(c => ({
+        id: c.id,
+        name: c.name,
+        price: c.price,
+        quantity: 1,
+        category: c.category || 'Pathology'
+      }))
+    );
+
+    const emergencyOrderItems = emergencyCartItems.map(c => ({
       id: c.id,
       name: c.name,
       price: c.price,
       quantity: 1,
       category: c.type
     }));
+
+    const cartOrderItems = [...labItemsBreakdown.itemsWithTubes, ...emergencyOrderItems];
+    const totalAmount = cartOrderItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const itemNames = cartOrderItems.map(i => `${i.name} (৳${i.price})`).join(', ');
+
     setShowPayment({ show: true, amount: totalAmount, item: itemNames, shipping, isTest: hasTest, items: cartOrderItems });
   };
 
@@ -8003,16 +8047,22 @@ export default function App() {
       return;
     }
 
-    const calculatedShipping = 
+    const sampleCollectionFee = 
       deliveryDistance === 'within_2km' ? 30 :
       deliveryDistance === 'around_5km' ? 50 :
       deliveryDistance === 'around_10km' ? 80 : 0;
+    const reportDeliveryFee = showPayment.isTest && includeReportDelivery ? 50 : 0;
+    const calculatedShipping = sampleCollectionFee + reportDeliveryFee;
 
-    const deliveryDistanceLabel = 
+    const baseDeliveryLabel = 
       deliveryDistance === 'within_2km' ? 'নীলফামারী শহর (২ কিমি - ৳৩০)' :
       deliveryDistance === 'around_5km' ? 'নীলফামারী শহর (৫ কিমি - ৳৫০)' :
       deliveryDistance === 'around_10km' ? 'নীলফামারী শহর (১০ কিমি - ৳৮০)' :
       'সরাসরি চেম্বার/সেন্টার (৳০)';
+    const deliveryDistanceLabel =
+      showPayment.isTest && reportDeliveryFee > 0
+        ? `${baseDeliveryLabel} + রিপোর্ট ডেলিভারি (৳৫০)`
+        : baseDeliveryLabel;
 
     const couponDiscPct = appliedCoupon ? appliedCoupon.discount_percent : 0;
     const couponDiscAmt = appliedCoupon ? Math.round((showPayment.amount * couponDiscPct) / 100) : 0;
@@ -8053,6 +8103,9 @@ export default function App() {
       amount: discountedServiceAmount,
       original_amount: showPayment.amount,
       shipping: calculatedShipping,
+      sample_collection_fee: showPayment.isTest ? sampleCollectionFee : undefined,
+      report_delivery_fee: showPayment.isTest ? reportDeliveryFee : undefined,
+      include_report_delivery: showPayment.isTest ? includeReportDelivery : undefined,
       delivery_distance_label: deliveryDistanceLabel,
       payment_method: paymentType === 'offline' ? 'Cash at Delivery/Clinic' : (paymentMethod || 'bkash'),
       payment_type: paymentType,
@@ -8100,6 +8153,7 @@ export default function App() {
       setPatientName('');
       setDeliveryAddress('');
       setPaymentType('online');
+      setIncludeReportDelivery(true);
       handleRemoveCoupon();
       setActiveTab('orders');
       fetchUserData();
@@ -8946,10 +9000,12 @@ export default function App() {
   const HOTLINE_CONTACT = "01352669100";
   const YOUTUBE_CHANNEL_URL = "https://youtube.com/@nilphamaridoctor?si=KD9GJSvBute_y2Su";
 
-  const activeTransportFee = 
+  const activeSampleCollectionFee = 
     deliveryDistance === 'within_2km' ? 30 :
     deliveryDistance === 'around_5km' ? 50 :
     deliveryDistance === 'around_10km' ? 80 : 0;
+  const activeReportDeliveryFee = showPayment.isTest && includeReportDelivery ? 50 : 0;
+  const activeTransportFee = activeSampleCollectionFee + activeReportDeliveryFee;
 
   const couponDiscountPercent = appliedCoupon ? appliedCoupon.discount_percent : 0;
   const couponDiscountAmount = appliedCoupon ? Math.round((showPayment.amount * couponDiscountPercent) / 100) : 0;
@@ -10643,7 +10699,7 @@ export default function App() {
                                          <button
                                            type="button"
                                            disabled={!isTestActive}
-                                           onClick={() => toggleCartItem({ id: t.id, name: t.name, price: finalPrice, type: 'test' })}
+                                           onClick={() => toggleCartItem({ id: t.id, name: t.name, price: finalPrice, type: 'test', category: t.category })}
                                            className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${
                                              !isTestActive
                                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
@@ -10659,14 +10715,26 @@ export default function App() {
                                            onClick={() => {
                                              if (!patientName && profile?.full_name) setPatientName(profile.full_name);
                                              if (!contactPhone && profile?.phone) setContactPhone(profile.phone);
+                                             const labBreakdown = buildLabOrderItemsWithTubes([
+                                               {
+                                                 id: t.id,
+                                                 name: t.name,
+                                                 price: finalPrice,
+                                                 quantity: 1,
+                                                 category: t.category || 'Pathology'
+                                               }
+                                             ]);
+                                             const itemNames = labBreakdown.itemsWithTubes
+                                               .map(i => `${i.name} (৳${i.price})`)
+                                               .join(', ');
                                              setShowPayment({
                                                show: true,
-                                               amount: finalPrice,
-                                               item: `${t.name}`,
+                                               amount: labBreakdown.combinedTotal,
+                                               item: itemNames,
                                                shipping: 0,
                                                isTest: true,
                                                hospitalName: t.hospital_name || 'JB Diagnostic Center',
-                                               items: [{ id: t.id, name: t.name, price: finalPrice, quantity: 1, category: 'lab_test' }]
+                                               items: labBreakdown.itemsWithTubes
                                              });
                                            }}
                                            className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all flex items-center gap-1 ${
@@ -10688,32 +10756,61 @@ export default function App() {
                        )}
 
                        {/* Floating Cart Action Bar */}
-                       {cart.length > 0 && (
-                         <div className="fixed bottom-24 left-4 right-4 md:left-auto md:right-8 md:w-96 z-40 bg-slate-900 text-white p-4 rounded-3xl shadow-2xl border border-slate-700 flex items-center justify-between animate-in slide-in-from-bottom-5">
-                           <div>
-                             <p className="text-[9px] text-slate-400 font-black uppercase tracking-wider">
-                               বাছাইকৃত আইটেম ({cart.length}টি)
-                             </p>
-                             <p className="text-base font-black text-emerald-400 mt-0.5">
-                               ৳{cart.reduce((s, i) => s + i.price, 0)} BDT
-                             </p>
+                       {cart.length > 0 && (() => {
+                         const testCartItems = cart.filter(c => c.type === 'test');
+                         const cartTubes = calculateRequiredLabTubes(
+                           testCartItems.map(c => ({ id: c.id, name: c.name, category: c.category || 'Pathology' }))
+                         );
+                         const cartTubesTotal = cartTubes.reduce((s, tb) => s + tb.price * tb.quantity, 0);
+                         const cartCombinedTotal = cart.reduce((s, i) => s + i.price, 0) + cartTubesTotal;
+                         return (
+                           <div className="fixed bottom-24 left-4 right-4 md:left-auto md:right-8 md:w-[420px] z-40 bg-slate-900 text-white p-4 rounded-3xl shadow-2xl border border-slate-700 space-y-2.5 animate-in slide-in-from-bottom-5">
+                             {cartTubes.length > 0 && (
+                               <div className="bg-indigo-950/90 border border-indigo-700/70 rounded-2xl px-3 py-2 space-y-1">
+                                 <p className="text-[9px] font-black text-indigo-300 uppercase tracking-wider">
+                                   🧪 অটো স্যাম্পল টিউব ও কন্টেইনার (প্রতি ধরনে ১টি):
+                                 </p>
+                                 <div className="flex flex-wrap gap-1.5">
+                                   {cartTubes.map(tb => (
+                                     <span key={tb.key} className="inline-flex items-center gap-1 bg-indigo-900/90 text-indigo-100 border border-indigo-500/40 px-2 py-0.5 rounded-lg text-[10px] font-bold">
+                                       {tb.name} • ৳{tb.price}
+                                     </span>
+                                   ))}
+                                 </div>
+                               </div>
+                             )}
+                             <div className="flex items-center justify-between gap-2">
+                               <div>
+                                 <p className="text-[9px] text-slate-400 font-black uppercase tracking-wider">
+                                   বাছাইকৃত আইটেম ({cart.length}টি{cartTubes.length > 0 ? ` + ${cartTubes.length}টি টিউব` : ''})
+                                 </p>
+                                 <p className="text-base font-black text-emerald-400 mt-0.5">
+                                   ৳{cartCombinedTotal} BDT
+                                   {cartTubesTotal > 0 && (
+                                     <span className="text-[10px] font-bold text-indigo-300 ml-1.5">
+                                       (টিউব ৳{cartTubesTotal} সহ)
+                                     </span>
+                                   )}
+                                 </p>
+                               </div>
+                               <div className="flex items-center gap-2 shrink-0">
+                                 <button
+                                   onClick={() => setCart([])}
+                                   className="px-3 py-2 bg-slate-800 text-slate-400 hover:text-white rounded-xl text-[10px] font-bold"
+                                 >
+                                   রিসেট
+                                 </button>
+                                 <button
+                                   onClick={startCheckout}
+                                   className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-black text-xs rounded-xl shadow-lg flex items-center gap-1.5 active:scale-95 transition-all"
+                                 >
+                                   চেকআউট করুন <ArrowRight size={14} />
+                                 </button>
+                               </div>
+                             </div>
                            </div>
-                           <div className="flex items-center gap-2">
-                             <button
-                               onClick={() => setCart([])}
-                               className="px-3 py-2 bg-slate-800 text-slate-400 hover:text-white rounded-xl text-[10px] font-bold"
-                             >
-                               রিসেট
-                             </button>
-                             <button
-                               onClick={startCheckout}
-                               className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-black text-xs rounded-xl shadow-lg flex items-center gap-1.5 active:scale-95 transition-all"
-                             >
-                               চেকআউট করুন <ArrowRight size={14} />
-                             </button>
-                           </div>
-                         </div>
-                       )}
+                         );
+                       })()}
                     </div>
                   </div>
                 )}
@@ -11289,6 +11386,14 @@ export default function App() {
                                                 </p>
                                               )}
                                               {order.delivery_address && <p>📍 {order.delivery_address}</p>}
+                                              {order.order_type === 'lab_test' && (order.report_delivery_fee || order.sample_collection_fee !== undefined) && (
+                                                <p className="text-indigo-700">
+                                                  🧪 স্যাম্পল: ৳{order.sample_collection_fee ?? 0} + 📄 রিপোর্ট ডেলিভারি: ৳{order.report_delivery_fee ?? 0}
+                                                </p>
+                                              )}
+                                              {order.delivery_speed_label && (
+                                                <p className="text-amber-700 font-extrabold">⏱️ ডেলিভারির সময়: {order.delivery_speed_label}</p>
+                                              )}
                                               {breakdown.discountAmount > 0 && (
                                                 <p className="text-pink-700">🎟️ ছাড়: -৳{breakdown.discountAmount} ({breakdown.discountPercent}%)</p>
                                               )}
@@ -11974,10 +12079,25 @@ export default function App() {
                                       : '৳০'}
                                   </span>
                                 </div>
-                                <div className="flex justify-between text-slate-700">
-                                  <span>ডেলিভারি / স্যাম্পল চার্জ:</span>
-                                  <span>+৳{breakdown.shipping}</span>
-                                </div>
+                                {order.order_type === 'lab_test' && (breakdown.reportDeliveryFee || breakdown.sampleCollectionFee !== undefined) ? (
+                                  <>
+                                    <div className="flex justify-between text-slate-700">
+                                      <span>স্যাম্পল কালেকশন চার্জ:</span>
+                                      <span>+৳{breakdown.sampleCollectionFee ?? 0}</span>
+                                    </div>
+                                    {(breakdown.reportDeliveryFee ?? 0) > 0 && (
+                                      <div className="flex justify-between text-indigo-700 font-black">
+                                        <span>📄 রিপোর্ট ডেলিভারি চার্জ (অতিরিক্ত):</span>
+                                        <span>+৳{breakdown.reportDeliveryFee}</span>
+                                      </div>
+                                    )}
+                                  </>
+                                ) : (
+                                  <div className="flex justify-between text-slate-700">
+                                    <span>ডেলিভারি / স্যাম্পল চার্জ:</span>
+                                    <span>+৳{breakdown.shipping}</span>
+                                  </div>
+                                )}
                                 <div className="flex justify-between text-xs font-black text-emerald-800 pt-1 border-t border-emerald-200">
                                   <span>সর্বমোট প্রদেয়:</span>
                                   <span>৳{breakdown.finalTotal} BDT</span>
@@ -11987,6 +12107,7 @@ export default function App() {
                               <div className="bg-slate-50 p-3 rounded-xl border border-slate-100/80 text-[11px] font-bold text-slate-600 space-y-1">
                                 <p>👤 সেবা গ্রহীতা: <span className="text-slate-900 font-extrabold">{order.patient_name || order.sender_name}</span> ({order.sender_contact})</p>
                                 {order.delivery_address && <p>📍 ঠিকানা: <span className="text-slate-900 font-extrabold">{order.delivery_address}</span></p>}
+                                {order.delivery_speed_label && <p>⏱️ ডেলিভারির সময়: <span className="text-amber-700 font-extrabold">{order.delivery_speed_label}</span></p>}
                                 {order.delivery_distance_label && <p>🚗 যাতায়াত কাভারেজ: <span className="text-indigo-600 font-extrabold">{order.delivery_distance_label}</span></p>}
                                 <p className="text-[10px] text-slate-400 font-mono pt-1">
                                   💳 পেমেন্ট: {order.payment_method} {order.trx_id ? `| TrxID: ${order.trx_id}` : ''}
@@ -12087,6 +12208,7 @@ export default function App() {
                 <button 
                   onClick={() => {
                     setShowPayment({ show: false, amount: 0, item: '', shipping: 0 });
+                    setIncludeReportDelivery(true);
                     handleRemoveCoupon();
                   }}
                   className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 font-bold"
@@ -12096,32 +12218,102 @@ export default function App() {
               </div>
 
               {/* Order Items & Price Summary */}
-              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-2">
-                <p className="text-[10px] font-black uppercase text-slate-400 tracking-wider">আইটেম ও সার্ভিস মূল্য বিবরণী</p>
-                <div className="text-xs font-extrabold text-slate-800 border-b border-slate-200/60 pb-2">
-                  📝 {showPayment.item || 'জরুরি স্বাস্থ্য সার্ভিস'}
-                </div>
-                <div className="flex justify-between text-xs font-bold text-slate-600 pt-1">
-                  <span>সার্ভিস / পরীক্ষার ফি:</span>
-                  <span>৳{showPayment.amount} BDT</span>
-                </div>
-                {appliedCoupon && couponDiscountAmount > 0 && (
-                  <div className="flex justify-between items-center text-xs font-black text-pink-600 bg-pink-50 p-2 rounded-xl border border-pink-200">
-                    <span className="flex items-center gap-1.5">
-                      <Tag size={13} /> কুপন ডিসকাউন্ট ({appliedCoupon.code} - {appliedCoupon.discount_percent}% ছাড়):
-                    </span>
-                    <span className="text-sm">-৳{couponDiscountAmount} BDT</span>
+              {(() => {
+                const checkoutItems = Array.isArray(showPayment.items) ? showPayment.items : [];
+                const serviceItems = checkoutItems.filter(it => it.category !== 'specimen_tube');
+                const tubeItems = checkoutItems.filter(it => it.category === 'specimen_tube');
+                const serviceSubtotal = serviceItems.reduce((sum, it) => sum + (Number(it.price) || 0) * (Number(it.quantity) || 1), 0);
+                const tubeSubtotal = tubeItems.reduce((sum, it) => sum + (Number(it.price) || 0) * (Number(it.quantity) || 1), 0);
+
+                return (
+                  <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-2">
+                    <p className="text-[10px] font-black uppercase text-slate-400 tracking-wider">আইটেম ও সার্ভিস মূল্য বিবরণী</p>
+                    {checkoutItems.length > 0 ? (
+                      <div className="space-y-2 border-b border-slate-200/70 pb-2.5">
+                        <div className="space-y-1">
+                          {serviceItems.map((it, idx) => (
+                            <div key={it.id || idx} className="flex justify-between items-center text-xs font-extrabold text-slate-800 gap-2">
+                              <span>{idx + 1}. {it.name} {(it.quantity || 1) > 1 ? `× ${it.quantity}` : ''}</span>
+                              <span className="font-mono text-slate-900 shrink-0">৳{(Number(it.price) || 0) * (Number(it.quantity) || 1)}</span>
+                            </div>
+                          ))}
+                        </div>
+                        {tubeItems.length > 0 && (
+                          <div className="bg-indigo-50/90 border border-indigo-200/90 p-2.5 rounded-xl space-y-1">
+                            <p className="text-[10px] font-black text-indigo-800 uppercase">
+                              🧪 স্যাম্পল টিউব ও কন্টেইনার (প্রতি ধরনে ১টি করে):
+                            </p>
+                            {tubeItems.map((tb, idx) => (
+                              <div key={tb.id || idx} className="flex justify-between items-center text-[11px] font-black text-indigo-950 gap-2">
+                                <span>• {tb.name}</span>
+                                <span className="font-mono shrink-0">৳{(Number(tb.price) || 0) * (Number(tb.quantity) || 1)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-xs font-extrabold text-slate-800 border-b border-slate-200/60 pb-2">
+                        📝 {showPayment.item || 'জরুরি স্বাস্থ্য সার্ভিস'}
+                      </div>
+                    )}
+
+                    {tubeItems.length > 0 ? (
+                      <>
+                        <div className="flex justify-between text-xs font-bold text-slate-600 pt-1">
+                          <span>পরীক্ষা / সার্ভিস ফি:</span>
+                          <span>৳{serviceSubtotal} BDT</span>
+                        </div>
+                        <div className="flex justify-between text-xs font-bold text-indigo-700">
+                          <span>স্যাম্পল টিউব ও কন্টেইনার ({tubeItems.length}টি):</span>
+                          <span>+৳{tubeSubtotal} BDT</span>
+                        </div>
+                        <div className="flex justify-between text-xs font-black text-slate-800">
+                          <span>মোট মূল বিল:</span>
+                          <span>৳{showPayment.amount} BDT</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex justify-between text-xs font-bold text-slate-600 pt-1">
+                        <span>সার্ভিস / পরীক্ষার ফি:</span>
+                        <span>৳{showPayment.amount} BDT</span>
+                      </div>
+                    )}
+
+                    {appliedCoupon && couponDiscountAmount > 0 && (
+                      <div className="flex justify-between items-center text-xs font-black text-pink-600 bg-pink-50 p-2 rounded-xl border border-pink-200">
+                        <span className="flex items-center gap-1.5">
+                          <Tag size={13} /> কুপন ডিসকাউন্ট ({appliedCoupon.code} - {appliedCoupon.discount_percent}% ছাড়):
+                        </span>
+                        <span className="text-sm">-৳{couponDiscountAmount} BDT</span>
+                      </div>
+                    )}
+                    {showPayment.isTest ? (
+                      <>
+                        <div className="flex justify-between text-xs font-bold text-slate-600">
+                          <span>স্যাম্পল কালেকশন / যাতায়াত চার্জ:</span>
+                          <span className="text-blue-600">৳{activeSampleCollectionFee} BDT</span>
+                        </div>
+                        {activeReportDeliveryFee > 0 && (
+                          <div className="flex justify-between text-xs font-black text-indigo-700 bg-indigo-50/80 px-2.5 py-1.5 rounded-xl border border-indigo-200">
+                            <span>📄 রিপোর্ট ডেলিভারি চার্জ (অতিরিক্ত):</span>
+                            <span>+৳{activeReportDeliveryFee} BDT</span>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="flex justify-between text-xs font-bold text-slate-600">
+                        <span>যাতায়াত / ডেলিভারি চার্জ (নীলফামারী শহর হতে):</span>
+                        <span className="text-blue-600">৳{activeTransportFee} BDT</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-sm font-black text-blue-600 pt-2 border-t border-slate-200">
+                      <span>সর্বমোট প্রদেয় টাকা:</span>
+                      <span className="text-base text-emerald-600 font-black">৳{totalPayableAmount} BDT</span>
+                    </div>
                   </div>
-                )}
-                <div className="flex justify-between text-xs font-bold text-slate-600">
-                  <span>যাতায়াত / ডেলিভারি চার্জ (নীলফামারী শহর হতে):</span>
-                  <span className="text-blue-600">৳{activeTransportFee} BDT</span>
-                </div>
-                <div className="flex justify-between text-sm font-black text-blue-600 pt-2 border-t border-slate-200">
-                  <span>সর্বমোট প্রদেয় টাকা:</span>
-                  <span className="text-base text-emerald-600 font-black">৳{totalPayableAmount} BDT</span>
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Coupon Code Section for Test Orders & Services */}
               <div className="bg-gradient-to-r from-pink-50/80 via-purple-50/80 to-blue-50/80 p-4 rounded-2xl border border-pink-200/90 space-y-2.5">
@@ -12327,9 +12519,11 @@ export default function App() {
                   </div>
 
                   {/* Nilphamari Transport Distance Selector */}
-                  <div>
-                    <label className="text-[10px] font-black uppercase text-indigo-700 block mb-1.5">
-                      🚗 নীলফামারী শহর থেকে দূরত্ব (হোম ডেলিভারি/যাতায়াত ফি) *
+                  <div className="space-y-2.5">
+                    <label className="text-[10px] font-black uppercase text-indigo-700 block">
+                      {showPayment.isTest
+                        ? '🚗 স্যাম্পল কালেকশন দূরত্ব (বাসা থেকে স্যাম্পল সংগ্রহ ফি) *'
+                        : '🚗 নীলফামারী শহর থেকে দূরত্ব (হোম ডেলিভারি/যাতায়াত ফি) *'}
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -12342,7 +12536,7 @@ export default function App() {
                         }`}
                       >
                         <div className="font-black text-slate-900">২ কিমি এর মধ্যে</div>
-                        <div className="text-[10px] text-indigo-600 font-black mt-0.5">৳৩০ যাতায়াত ফি</div>
+                        <div className="text-[10px] text-indigo-600 font-black mt-0.5">৳৩০ {showPayment.isTest ? 'স্যাম্পল কালেকশন' : 'যাতায়াত ফি'}</div>
                       </button>
 
                       <button
@@ -12355,7 +12549,7 @@ export default function App() {
                         }`}
                       >
                         <div className="font-black text-slate-900">প্রায় ৫ কিমি</div>
-                        <div className="text-[10px] text-indigo-600 font-black mt-0.5">৳৫০ যাতায়াত ফি</div>
+                        <div className="text-[10px] text-indigo-600 font-black mt-0.5">৳৫০ {showPayment.isTest ? 'স্যাম্পল কালেকশন' : 'যাতায়াত ফি'}</div>
                       </button>
 
                       <button
@@ -12368,7 +12562,7 @@ export default function App() {
                         }`}
                       >
                         <div className="font-black text-slate-900">প্রায় ১০ কিমি</div>
-                        <div className="text-[10px] text-indigo-600 font-black mt-0.5">৳৮০ যাতায়াত ফি</div>
+                        <div className="text-[10px] text-indigo-600 font-black mt-0.5">৳৮০ {showPayment.isTest ? 'স্যাম্পল কালেকশন' : 'যাতায়াত ফি'}</div>
                       </button>
 
                       <button
@@ -12381,9 +12575,39 @@ export default function App() {
                         }`}
                       >
                         <div className="font-black text-slate-900">সরাসরি সেন্টারে সেবা</div>
-                        <div className="text-[10px] text-emerald-600 font-black mt-0.5">৳০ (যাতায়াত ফ্রি)</div>
+                        <div className="text-[10px] text-emerald-600 font-black mt-0.5">৳০ (কালেকশন ফ্রি)</div>
                       </button>
                     </div>
+
+                    {showPayment.isTest && (
+                      <label className={`flex items-center justify-between gap-3 p-3 rounded-2xl border-2 cursor-pointer transition-all ${
+                        includeReportDelivery
+                          ? 'border-indigo-600 bg-indigo-50/90 text-indigo-950 shadow-xs'
+                          : 'border-slate-200 bg-slate-50 text-slate-600'
+                      }`}>
+                        <div className="flex items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={includeReportDelivery}
+                            onChange={(e) => setIncludeReportDelivery(e.target.checked)}
+                            className="mt-0.5 w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                          />
+                          <div>
+                            <p className="text-xs font-black text-slate-900">
+                              📄 টেস্টের রিপোর্ট পৌঁছে দেওয়া (রিপোর্ট ডেলিভারি)
+                            </p>
+                            <p className="text-[10px] font-bold text-slate-600">
+                              স্যাম্পল কালেকশন ফির সাথে রিপোর্ট ডেলিভারির জন্য অতিরিক্ত ৳৫০ যুক্ত হবে
+                            </p>
+                          </div>
+                        </div>
+                        <span className={`text-xs font-black px-2.5 py-1 rounded-xl shrink-0 ${
+                          includeReportDelivery ? 'bg-indigo-600 text-white' : 'bg-slate-200 text-slate-600'
+                        }`}>
+                          +৳৫০
+                        </span>
+                      </label>
+                    )}
                   </div>
                 </div>
               </div>

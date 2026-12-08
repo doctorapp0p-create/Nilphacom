@@ -116,6 +116,12 @@ export interface Order {
   amount: number;
   original_amount?: number;
   shipping: number;
+  sample_collection_fee?: number;
+  report_delivery_fee?: number;
+  include_report_delivery?: boolean;
+  delivery_speed?: 'standard_12_24h' | 'express_2h';
+  delivery_speed_label?: string;
+  express_delivery_fee?: number;
   delivery_distance_label?: string;
   payment_method: string;
   payment_type?: 'online' | 'offline';
