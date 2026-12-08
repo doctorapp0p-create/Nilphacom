@@ -60,6 +60,7 @@ import { SubscriptionSection } from './src/components/SubscriptionSection';
 import { DoctorPortal } from './src/components/DoctorPortal';
 import { SponsorBannerSlider } from './src/components/SponsorBannerSlider';
 import { LiveDoctorModal } from './src/components/LiveDoctorModal';
+import { WebsiteSearchChatbotModal } from './src/components/WebsiteSearchChatbotModal';
 import { GovtHealthPortal } from './src/components/GovtHealthPortal';
 import { BloodDonationSection } from './src/components/BloodDonationSection';
 import { CouponManager } from './src/components/CouponManager';
@@ -4097,6 +4098,7 @@ export default function App() {
   };
 
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showChatbotModal, setShowChatbotModal] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'moderator'>('login');
   const [authErrorMessage, setAuthErrorMessage] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -9185,22 +9187,30 @@ export default function App() {
                 </div>
               )}
 
-              <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md px-6 py-4 border-b flex justify-between items-center shadow-sm">
-                <h1 className="text-xl font-black text-slate-800 tracking-tight cursor-pointer" onClick={() => { setActiveTab('home'); setHomeSubCategory('doctors'); setSelectedHospitalId(null); setSelectedSpecialty(null); navigate('/'); }}>
+              <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md px-3 sm:px-6 py-3.5 sm:py-4 border-b flex justify-between items-center gap-2 shadow-sm">
+                <h1 className="text-lg sm:text-xl font-black text-slate-800 tracking-tight cursor-pointer shrink-0" onClick={() => { setActiveTab('home'); setHomeSubCategory('doctors'); setSelectedHospitalId(null); setSelectedSpecialty(null); navigate('/'); }}>
                   <span className="text-blue-600">Nil</span>pha
                 </h1>
-                <div className="flex gap-2 items-center">
+                <div className="flex gap-1.5 sm:gap-2 items-center">
                    <a 
                      href="https://youtu.be/zX0CJzl15gw?si=DZTS7IEXmx-z3FbC" 
                      target="_blank" 
                      rel="noopener noreferrer" 
-                     className="w-9 h-9 bg-red-50 hover:bg-red-100 rounded-full flex items-center justify-center text-red-600 border-2 border-red-100 active:scale-90 transition-all cursor-pointer" 
+                     className="w-8 h-8 sm:w-9 sm:h-9 bg-red-50 hover:bg-red-100 rounded-full flex items-center justify-center text-red-600 border-2 border-red-100 active:scale-90 transition-all cursor-pointer shrink-0" 
                      title="ইউটিউব ভিডিও গাইড ও নিয়মাবলী"
                    >
                      <Youtube size={16} />
                    </a>
-                   <button onClick={handleShare} className="w-9 h-9 bg-slate-100 rounded-full flex items-center justify-center text-slate-600 border-2 border-slate-50 active:scale-90 transition-all" title="Share App">
-                     <Share2 size={16} />
+                   <button
+                     onClick={() => setShowChatbotModal(true)}
+                     className="h-8 sm:h-9 px-2 sm:px-3 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-full flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-black shadow-sm shadow-blue-500/25 border border-indigo-400/30 active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                     title="চ্যাট বোট - ওয়েবসাইটের যেকোনো তথ্য সহজেই খুঁজুন"
+                   >
+                     <Bot size={14} className="shrink-0" />
+                     <span>চ্যাট বোট</span>
+                   </button>
+                   <button onClick={handleShare} className="w-8 h-8 sm:w-9 sm:h-9 bg-slate-100 rounded-full flex items-center justify-center text-slate-600 border-2 border-slate-50 active:scale-90 transition-all shrink-0" title="Share App">
+                     <Share2 size={15} />
                    </button>
                    {isAdmin && (
                      <button 
@@ -12589,6 +12599,60 @@ export default function App() {
           address: profile.address
         } : null}
         db={db}
+      />
+
+      <WebsiteSearchChatbotModal
+        isOpen={showChatbotModal}
+        onClose={() => setShowChatbotModal(false)}
+        doctors={doctors}
+        hospitals={hospitals}
+        labTests={labTests}
+        pharmacyStores={allPharmacyStores}
+        onNavigateCategory={(category) => {
+          setActiveTab('home');
+          setHomeSubCategory(category);
+          setSelectedHospitalId(null);
+          setSelectedSpecialty(null);
+          setSelectedDay(null);
+          navigate('/');
+        }}
+        onSelectDoctorBooking={(doc) => {
+          setBookingDoctor(doc);
+        }}
+        onFilterByDoctorName={(query) => {
+          setActiveTab('home');
+          setHomeSubCategory('doctors');
+          setSelectedHospitalId(null);
+          setSelectedSpecialty(null);
+          setDoctorSearchTerm(query);
+          navigate('/');
+        }}
+        onSelectHospital={(hospId) => {
+          setActiveTab('home');
+          setHomeSubCategory('doctors');
+          setSelectedHospitalId(hospId);
+          setSelectedSpecialty(null);
+          navigate('/');
+        }}
+        onOpenUserProfile={() => {
+          if (user) {
+            setActiveTab('profile');
+            navigate('/');
+          } else {
+            setAuthMode('login');
+            setShowAuthModal(true);
+          }
+        }}
+        onOpenUserOrders={() => {
+          if (user) {
+            setActiveTab('orders');
+            navigate('/');
+          } else {
+            setAuthMode('login');
+            setShowAuthModal(true);
+          }
+        }}
+        onOpenWhatsAppOrder={(type) => handleOpenServiceWhatsAppOrder(type || 'medicine')}
       />
 
       <AuthModal
